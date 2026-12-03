@@ -86,6 +86,7 @@ Role sets, copied from the Vault: GRADER = grader, oic. STATION = compiler_stati
 | GET /v0/me | any signed-in person | read only: a cadet's own record, or a staff member's name and role |
 | POST /v0/auth/cac-signin | none (this is how you get a token) | app_user or cadet lookup by hashed ID, audit entry |
 | POST /v0/identity/lookup | grader, oic | read only: the name the database holds for a scanned card or a typed name and last 4 |
+| POST /v0/cadets/{cadet_id}/profile | oic, admin | identity.correct_profile: fix a stored birth date or sex, with a reason (one audit entry keeps old and new) |
 | POST /v0/admin/register | admin | identity.add_user or identity.add_cadet (one audit entry) |
 | GET /v0/admin/people | admin | read only: names and roles, no hashes |
 | GET /v0/audit/verify | oic, admin | audit.verify |
@@ -1029,6 +1030,41 @@ Example `GET /v0/me` for a cadet:
 ```
 
 Registration (section 5D) now accepts two optional fields for a cadet: `company` (1 to 20 letters, digits, spaces or dashes, for example "E-2") and `class_year` (an integer such as 2027). Nothing else about a cadet is stored; age and sex stay out of the Vault on purpose.
+
+## 5F. Birth date and sex fill in the scoring context (live, 3-Dec-2026)
+
+The grader no longer picks the age group, and picks sex only once per cadet.
+
+**Where they come from.** The front of the CAC carries the date of birth. The phone reads it (`cac_parse.js`) and sends it as `birth_date` (`YYYY-MM-DD`) with `POST /v0/sessions/{id}/events`, `POST /v0/sessions/{id}/ioct/pair` and `POST /v0/identity/lookup`. For No CAC entry the grader types it. `sex` (`male` or `female`) is picked on screen the first time a cadet is graded and sent with open event or pair. Both are optional fields.
+
+**Stored once.** The Vault keeps `birth_date` and `sex` on the cadet. A grader can only fill a field that is empty (audit entry `CADET_PROFILE_SET`). A value already on file is never changed by a grader: a different value is ignored and reported back in `profile.conflicts`. Only the OIC changes one, with a reason (below).
+
+**Used for scoring.** `POST /v0/events/{id}/components` no longer needs `age_group` or `scoring_column`. When the cadet's birth date is on file, the age group is their age on the session date. When sex is on file, the column is `M|C` (male) or `F` (female). Stored values win over anything the client sends. Without them the grader's `age_group` and `scoring_column` are required, as before (400 if missing). The response says where each came from in `context_source` (`birth_date_on_file`, `sex_on_file` or `grader`). An IOCT event's `grading` carries `scoring_column` when sex is on file.
+
+**What is returned.** Never the birth date. Open event and pair add a `profile` block, and lookup adds the same fields, so the screen can fill in and lock the choices:
+
+```json
+{
+  "sex": "female",
+  "has_birth_date": true,
+  "age_group": "17-21"
+}
+```
+
+Lookup adds `sex`, `age_group` and `age_group_from` (`birth_date_on_file`, `card`, or null). For a cadet not in the database yet, `age_group` comes from the card's birth date.
+
+**OIC correction: POST /v0/cadets/{cadet_id}/profile (oic, admin).** Body: `reason` (required), and `birth_date`, `sex`, or both. Writes `CADET_PROFILE_CORRECTED` with the old and new values. Scores already saved keep their points; re-score them with supersede if needed. Response 200:
+
+```json
+{
+  "cadet_id": 3,
+  "sex": "female",
+  "has_birth_date": true,
+  "age_group": "17-21"
+}
+```
+
+Privacy: the birth date sits only in the encrypted database (and its audit entry). It is not in any response, log line, results list, cadet record view, or the AMS export.
 
 ## 6. Signing at the score compiler
 

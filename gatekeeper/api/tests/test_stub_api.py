@@ -218,7 +218,8 @@ class StubApiTest(unittest.TestCase):
             ("/v0/events/11/components", "points", mutate("component_request", points=100)),
             ("/v0/events/11/components", "age_group", mutate("component_request", age_group="17-22")),
             ("/v0/events/11/components", "scoring_column", mutate("component_request", scoring_column="X")),
-            ("/v0/events/11/components", "age_group", mutate("component_request", age_group=KeyError)),
+            # age_group and scoring_column may be left out since 3-Dec: the cadet's stored birth
+            # date and sex fill them in (contract 5F). A wrong value is still refused (above).
             ("/v0/events/11/accept", "challenge_id", mutate("accept_request", challenge_id="5")),
             ("/v0/events/11/accept", "signature_b64", mutate("accept_request", signature_b64=KeyError)),
             ("/v0/events/11/dispute", "reason", {"reason": "  "}),

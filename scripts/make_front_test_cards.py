@@ -23,18 +23,28 @@ REPO = Path(__file__).resolve().parents[1]
 FIXTURES = REPO / "edge" / "scanner" / "tests" / "synthetic_front.json"
 B32 = "0123456789ABCDEFGHIJKLMNOPQRSTUV"
 
-# (first, middle initial or "", last, note). Last names match the synthetic data pack.
+# (first, middle initial or "", last, birth date, note). Last names match the synthetic data
+# pack. Birth dates are made up: cadets fall in the 17-21 and 22-26 AFT age groups, staff older.
 PEOPLE = [
-    ("Avery", "Q", "Alpha", ""), ("Blake", "R", "Bravo", ""), ("Casey", "S", "Charlie", ""),
-    ("Devon", "T", "Delta", ""), ("Emerson", "U", "Echo", ""), ("Finley", "V", "Foxtrot", ""),
-    ("Gray", "W", "Golf", ""), ("Harper", "X", "Hotel", ""), ("Indigo", "Y", "India", ""),
-    ("Jordan", "Z", "Juliet", ""),
+    ("Avery", "Q", "Alpha", "2005-06-15", ""), ("Blake", "R", "Bravo", "2003-11-02", ""),
+    ("Casey", "S", "Charlie", "2006-01-30", ""), ("Devon", "T", "Delta", "2004-08-09", ""),
+    ("Emerson", "U", "Echo", "2002-12-24", ""), ("Finley", "V", "Foxtrot", "2005-03-03", ""),
+    ("Gray", "W", "Golf", "2004-02-29", ""),   # born on 29 February
+    ("Harper", "X", "Hotel", "2006-09-17", ""), ("Indigo", "Y", "India", "2003-05-21", ""),
+    ("Jordan", "Z", "Juliet", "2004-10-10", ""),
     # Edge cases the layout makes hard. The expected result is what the parser returns.
-    ("Kai", "", "Kilo", "no middle initial"),
-    ("Lane", "M", "De La Lima", "last name with spaces"),
-    ("Morgan", "N", "Mike-Smith", "hyphenated last name"),
-    ("Lee Ann", "O", "Oscar", "first name with a space"),
+    ("Kai", "", "Kilo", "1990-04-12", "no middle initial"),
+    ("Lane", "M", "De La Lima", "1984-07-01", "last name with spaces"),
+    ("Morgan", "N", "Mike-Smith", "1999-01-08", "hyphenated last name"),
+    ("Lee Ann", "O", "Oscar", "2001-11-30", "first name with a space"),
 ]
+
+
+def b32_date(iso: str) -> str:
+    """A date as the card stores it: base 32, days since 1 January 1000 (4 characters)."""
+    import datetime
+    days = (datetime.date.fromisoformat(iso) - datetime.date(1000, 1, 1)).days
+    return b32(days, 4)
 
 
 def b32(n: int, width: int) -> str:
@@ -46,12 +56,14 @@ def b32(n: int, width: int) -> str:
     return out
 
 
-def front_string(edipi: str, first: str, mi: str, last: str, fixed: bool = True) -> str:
+def front_string(edipi: str, first: str, mi: str, last: str, fixed: bool = True,
+                 dob: str | None = None) -> str:
     """fixed=True: space-padded fields (first 20, initial 1, last 26), which real cards use.
     fixed=False: "First MLast" with single spaces, a second layout the parser also accepts."""
     header = "M" + b32(int(edipi), 7) + "00TEST00"            # 16 characters
     name = (first.ljust(20) + (mi or " ") + last.ljust(26)) if fixed else f"{first} {mi}{last}"
-    tail = ("0000" "US" " " "J" "A" "00" "CADET " "MC" "01"   # DOB zeroed, Academy student, Army
+    tail = ((b32_date(dob) if dob else "0000")                 # date of birth (made up)
+            + "US" " " "J" "A" "00" "CADET " "MC" "01"         # Academy student, Army
             "0000" "0000" "X" "TEST01")                       # card dates zeroed, fake card numbers
     assert len(tail) == 36
     return f"{header}{name} {tail}"
@@ -63,16 +75,16 @@ def back_string(edipi: str) -> str:
 
 def cards() -> list[dict]:
     out = []
-    for i, (first, mi, last, note) in enumerate(PEOPLE, start=1):
+    for i, (first, mi, last, dob, note) in enumerate(PEOPLE, start=1):
         edipi = f"90000000{i:02d}"
         out.append({
             "edipi": edipi, "note": note,
-            "front": front_string(edipi, first, mi, last),
-            "front_variable": front_string(edipi, first, mi, last, fixed=False)
+            "front": front_string(edipi, first, mi, last, dob=dob),
+            "front_variable": front_string(edipi, first, mi, last, fixed=False, dob=dob)
                               if mi and " " not in first else None,
             "back": back_string(edipi),
             "expect": {"firstName": first, "middleInitial": mi, "lastName": last,
-                       "category": "J", "branch": "A"},
+                       "category": "J", "branch": "A", "birthDate": dob},
         })
     return out
 

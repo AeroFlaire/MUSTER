@@ -101,7 +101,7 @@
           <div id="scan-batch"></div>
           <div id="b-verify" class="verify" hidden></div>
           <div id="b-addbox" class="verify" hidden>
-            <p class="hint">Pick this cadet's sex and age group. They stay fixed for the whole test.</p>
+            <p class="hint" id="b-addhint">Pick this cadet's sex and age group. They stay fixed for the whole test.</p>
             <div class="choice"><label><input type="radio" name="bsex" value="male"> Male</label><label><input type="radio" name="bsex" value="female"> Female</label></div>
             <label>Age group<select id="b-age"></select></label>
             <button class="btn" id="b-add">Add this cadet</button>
@@ -130,7 +130,7 @@
       <div class="sessbar" id="sessIOCT"></div>
       <fieldset id="st1" class="step">
         <legend>Step 1. Sex</legend>
-        <p class="hint">This picks the scoring column.</p>
+        <p class="hint" id="sexHint">This picks the scoring column. It fills in by itself after the scan if it is on file.</p>
         <div class="choice"><label><input type="radio" name="sex" value="male"> Male</label>
         <label><input type="radio" name="sex" value="female"> Female</label></div>
       </fieldset>

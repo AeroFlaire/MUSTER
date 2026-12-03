@@ -25,7 +25,7 @@ $env:PYTHONPATH = "vault"; python scripts\vault_demo.py    # tamper demo, output
 Full table in `test3-results.md`. In short:
 
 - **In transit:** HTTPS is TLS 1.3 (`TLS_AES_256_GCM_SHA384`). A TLS 1.2 client and plain HTTP are refused. A relay recorded every byte of a full app session (171 KB) and found no readable ID, name, sign-in token or HTTP text. The server log holds no ID or token.
-- **At rest:** the database file has no readable header, ID, name, ID hash or score. Plain SQLite cannot open it. Only needed details are kept about a cadet (name, company, class year, hashed ID). There is no date of birth and there are no card dates; the scanner drops them on the phone.
+- **At rest:** the database file has no readable header, ID, name, ID hash or score. Plain SQLite cannot open it. Only needed details are kept about a cadet (name, company, class year, hashed ID). There is no date of birth and there are no card dates; the scanner drops them on the phone. *(True at L33. Since 3-Dec-2026 the birth date and sex are stored on the cadet so the age group and scoring column fill themselves in. They are encrypted with the rest of the database and never returned, logged or exported. See the current `test3-results.md`.)*
 - **Found and fixed while writing the test:** the app's HTTPS also accepted TLS 1.2. `live_app.tls_context()` now sets TLS 1.3 as the minimum.
 
 ## PBI-09 L31: attendance tables and write path in the Vault

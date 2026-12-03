@@ -56,6 +56,7 @@ LIVE = {
     "POST /v0/attendance/marks": ("attendance_mark", 201),
     "GET /v0/attendance/sections/<int:section_id>/roster": ("attendance_roster", 200),
     "POST /v0/identity/lookup": ("identity_lookup", 200),
+    "POST /v0/cadets/<int:cadet_id>/profile": ("correct_profile", 200),
     "POST /v0/admin/register": ("register_person", 201),
     "GET /v0/admin/people": ("people", 200),
 }
@@ -70,14 +71,16 @@ def _dispatch(name, conn, actor, kw, body):
     if name == "open_event":
         return bridge.open_event(conn, actor, kw["session_id"], body.get("barcode"),
                                  body.get("client_ref"), body.get("edipi"),
-                                 body.get("manual"), body.get("card_name"))
+                                 body.get("manual"), body.get("card_name"),
+                                 body.get("birth_date"), body.get("sex"))
     if name == "open_session":
         return bridge.open_session(conn, actor, body["test_type"], body["session_date"], body["location"])
     if name == "sessions_list":
         return bridge.sessions_list(conn)
     if name == "add_component":
         return bridge.add_component(conn, actor, kw["event_id"], body["component"],
-                                    body["raw_value"], body["age_group"], body["scoring_column"])
+                                    body["raw_value"], body.get("age_group"),
+                                    body.get("scoring_column"))
     if name == "submit":
         return bridge.submit(conn, actor, kw["event_id"])
     if name == "scoring_standards":
@@ -85,7 +88,8 @@ def _dispatch(name, conn, actor, kw, body):
     if name == "ioct_pair":
         return bridge.ioct_pair(conn, actor, kw["session_id"], body.get("barcode"),
                                 body["tag_uid"], body.get("client_ref"), body.get("edipi"),
-                                body.get("manual"), body.get("card_name"))
+                                body.get("manual"), body.get("card_name"),
+                                body.get("birth_date"), body.get("sex"))
     if name == "gate_read":
         return bridge.gate_read(conn, actor, kw["session_id"], body["tag_uid"], body["gate"],
                                 body["read_at_ms"], body["gate_device"], body.get("client_ref"))
@@ -100,7 +104,10 @@ def _dispatch(name, conn, actor, kw, body):
                                       body.get("edipi"))
     if name == "identity_lookup":
         return bridge.identity_lookup(conn, body.get("edipi"), body.get("manual"),
-                                      body.get("card_name"))
+                                      body.get("card_name"), body.get("birth_date"))
+    if name == "correct_profile":
+        return bridge.correct_cadet_profile(conn, actor, kw["cadet_id"], body["reason"],
+                                            body.get("birth_date"), body.get("sex"))
     if name == "register_person":
         return bridge.register_person(conn, actor, body["edipi"], body["first_name"],
                                       body["last_name"], body["role"], body.get("company"),
@@ -476,6 +483,17 @@ def app_tokens(db_path):
     return store, {role: store.issue(f"app {role}", uid) for role, uid in ids.items()}
 
 
+def tls_context():
+    """HTTPS for the app: a fresh self-signed certificate each start, TLS 1.3 only (SR-4).
+    Flask's plain "adhoc" setting also accepts TLS 1.2, which SR-4 does not allow.
+    Security Test 3 (scripts/test3_data_protection.py) uses this function, so keep it."""
+    import ssl
+    from werkzeug.serving import generate_adhoc_ssl_context
+    ctx = generate_adhoc_ssl_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    return ctx
+
+
 def _lan_address():
     import socket
     try:
@@ -510,7 +528,7 @@ if __name__ == "__main__":
             print("  Admin token (type it into the Register page on your phone; it changes every start):")
             print("  " + tokens.get("admin", ""))
         print("  Press Ctrl+C to stop.")
-        flask_app.run(host=host, port=5000, ssl_context="adhoc" if https else None)
+        flask_app.run(host=host, port=5000, ssl_context=tls_context() if https else None)
         sys.exit(0)
     db = Path(os.environ.get("MUSTER_DB", DEFAULT_DB))
     creds_path = Path(os.environ.get("MUSTER_CREDENTIALS", DEFAULT_CREDS))

@@ -135,6 +135,11 @@ def _ensure_columns(conn: sqlite.Connection) -> None:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(cadet)").fetchall()}
     if "match_hash" not in cols:
         conn.execute("ALTER TABLE cadet ADD COLUMN match_hash TEXT")
+    if "birth_date" not in cols:
+        conn.execute("ALTER TABLE cadet ADD COLUMN birth_date TEXT")
+    if "sex" not in cols:
+        conn.execute("ALTER TABLE cadet ADD COLUMN sex TEXT "
+                     "CHECK (sex IS NULL OR sex IN ('male', 'female'))")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_cadet_match_hash ON cadet(match_hash)")
 
 
