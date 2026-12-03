@@ -26,6 +26,8 @@ DATA_FILE = Path(__file__).parent / "data" / "aft_scoring_2025.json"
 IOCT_FILE = Path(__file__).parent / "data" / "ioct_standard.json"
 
 COLUMNS = ("M|C", "F")
+# Sex to scoring column, as the standards summary gives it to the app (male: M|C, female: F).
+COLUMN_FOR_SEX = {"male": "M|C", "female": "F"}
 EVENT_CODES = ("MDL", "HRP", "SDC", "PLK", "2MR")
 STANDARDS_STATUS = "confirmed"
 

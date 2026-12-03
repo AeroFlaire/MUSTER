@@ -128,6 +128,9 @@ def check_field(field, kind, value):
                 or not all(isinstance(v, str) and re.fullmatch(r"[A-Za-z][A-Za-z '\-\.]{0,39}", v.strip())
                            for v in value.values())):
             return validation_error(field, "must be an object with first_name and last_name (letters)")
+    elif kind == "sex":
+        if value not in ("male", "female"):
+            return validation_error(field, "must be 'male' or 'female'")
     elif kind == "position":
         if value not in ("grader", "cadet"):
             return validation_error(field, "must be 'grader' or 'cadet'")
@@ -181,11 +184,12 @@ ROUTES = [
     ("POST", "/v0/sessions/<int:session_id>/close", OIC, 200, "session_closed", None, "any", None),
     ("POST", "/v0/sessions/<int:session_id>/events", GRADER, 201, "aft_event_entered",
      {"barcode": ("str", False), "edipi": ("edipi", False), "manual": ("manual_id", False),
-      "card_name": ("card_name", False), "client_ref": ("str", False)},
+      "card_name": ("card_name", False), "birth_date": ("date", False), "sex": ("sex", False),
+      "client_ref": ("str", False)},
      "AFT", None),
     ("POST", "/v0/events/<int:event_id>/components", GRADER, 200, "component",
      {"component": ("component", True), "raw_value": ("str", True),
-      "age_group": ("age_group", True), "scoring_column": ("column", True),
+      "age_group": ("age_group", False), "scoring_column": ("column", False),
       "points": ("forbidden", False)},
      None, "AFT"),
     ("POST", "/v0/events/<int:event_id>/submit", GRADER, 200, event_card, None, None, "any"),
@@ -212,7 +216,7 @@ ROUTES = [
      {"edipi": ("edipi", True), "position": ("position", True)}, None, None),
     ("POST", "/v0/identity/lookup", GRADER, 200, "identity_lookup",
      {"edipi": ("edipi", False), "manual": ("manual_id", False),
-      "card_name": ("card_name", False)}, None, None),
+      "card_name": ("card_name", False), "birth_date": ("date", False)}, None, None),
     ("POST", "/v0/admin/register", {"admin"}, 201, "register_person",
      {"edipi": ("edipi", True), "first_name": ("str", True), "last_name": ("str", True),
       "role": ("person_role", True), "company": ("company", False),
@@ -222,11 +226,14 @@ ROUTES = [
     # own record through /v0/me. Read only (an OIC look-up leaves one audit entry).
     ("GET", "/v0/cadets", OIC, 200, "cadet_directory", None, None, None),
     ("GET", "/v0/cadets/<int:cadet_id>", OIC, 200, "cadet_profile", None, None, None),
+    # The OIC fixes a stored birth date or sex (a misread card, a wrong tap), with a reason.
+    ("POST", "/v0/cadets/<int:cadet_id>/profile", OIC, 200, "cadet_profile_corrected",
+     {"reason": ("str", True), "birth_date": ("date", False), "sex": ("sex", False)}, None, None),
     ("GET", "/v0/me", GRADER | OIC | {"instructor"}, 200, "my_profile", None, None, None),
     ("POST", "/v0/sessions/<int:session_id>/ioct/pair", GRADER, 201, "ioct_event_paired",
      {"barcode": ("str", False), "edipi": ("edipi", False), "manual": ("manual_id", False),
-      "card_name": ("card_name", False), "tag_uid": ("str", True),
-      "client_ref": ("str", False)}, "IOCT", None),
+      "card_name": ("card_name", False), "birth_date": ("date", False), "sex": ("sex", False),
+      "tag_uid": ("str", True), "client_ref": ("str", False)}, "IOCT", None),
     ("POST", "/v0/sessions/<int:session_id>/gate-reads", {"gate_station", "oic"}, 201, "gate_read",
      {"tag_uid": ("str", True), "gate": ("gate", True), "read_at_ms": ("int", True),
       "gate_device": ("str", True), "client_ref": ("str", False)}, "any", None),

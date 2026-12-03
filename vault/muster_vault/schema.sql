@@ -37,8 +37,13 @@ CREATE TABLE IF NOT EXISTS cadet (
     class_year   INTEGER,
     active       INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
     created_at   TEXT NOT NULL,
-    match_hash   TEXT                     -- HMAC(name + last four of the ID). Lets a grader find a
+    match_hash   TEXT,                    -- HMAC(name + last four of the ID). Lets a grader find a
                                           -- cadet without a card. Never the last four itself.
+    birth_date   TEXT,                    -- YYYY-MM-DD, read off the front of the CAC (or typed
+                                          -- for No CAC). Only used to work out the AFT age group
+                                          -- on test day. Never shown, logged or exported.
+    sex          TEXT CHECK (sex IS NULL OR sex IN ('male', 'female'))
+                                          -- picks the AFT and IOCT scoring column
 );
 
 -- Staff who operate MUSTER. A compiler/gate station is also an app_user so

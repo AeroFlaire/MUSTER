@@ -121,19 +121,23 @@
     const first = h("input", { type: "text", autocomplete: "off", maxlength: "40", placeholder: "First name" });
     const last = h("input", { type: "text", autocomplete: "off", maxlength: "40", placeholder: "Last name" });
     const l4 = h("input", { type: "text", inputmode: "numeric", autocomplete: "off", maxlength: "4", placeholder: "Last 4 of DoD ID", pattern: "[0-9]{4}" });
+    const dob = h("input", { type: "date", autocomplete: "off", "aria-label": "Date of birth (optional)" });
     const go = h("button", { class: "btn", type: "button", text: "Use these details" });
     const msg = h("div", { class: "status", role: "status" });
     const det = h("details", { class: "nocac" }, h("summary", { text: "No CAC? Enter name and last 4 of the DoD ID" }),
       h("p", { class: "hint", text: "Use this if the camera does not work or the cadet has no card. The same name and last 4 always find the same cadet." }),
-      h("div", { class: "grid" }, h("label", {}, "First name", first), h("label", {}, "Last name", last), h("label", {}, "Last 4 of DoD ID", l4)), go, msg);
+      h("div", { class: "grid" }, h("label", {}, "First name", first), h("label", {}, "Last name", last), h("label", {}, "Last 4 of DoD ID", l4),
+        h("label", {}, "Date of birth (optional: fills in the age group)", dob)), go, msg);
     const NAME = /^[A-Za-z][A-Za-z '\-.]{0,39}$/;
     function submit() {
       const f = first.value.trim(), l = last.value.trim(), d = l4.value.trim();
       if (!NAME.test(f) || !NAME.test(l)) { msg.textContent = "Enter the first and last name (letters only)."; msg.classList.add("bad"); return; }
       if (!/^\d{4}$/.test(d)) { msg.textContent = "The last 4 of the DoD ID must be exactly 4 digits."; msg.classList.add("bad"); return; }
+      const b = dob.value || null;
+      if (b && !/^\d{4}-\d{2}-\d{2}$/.test(b)) { msg.textContent = "Enter the date of birth as a full date."; msg.classList.add("bad"); return; }
       msg.textContent = ""; msg.classList.remove("bad");
-      first.value = ""; last.value = ""; l4.value = ""; det.open = false;
-      onScan({ manual: { first_name: f, last_name: l, last4: d } });
+      first.value = ""; last.value = ""; l4.value = ""; dob.value = ""; det.open = false;
+      onScan({ manual: { first_name: f, last_name: l, last4: d }, birthDate: b });
     }
     go.addEventListener("click", submit);
     for (const el of [first, last, l4]) el.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } });
@@ -324,10 +328,23 @@
   // a new cadet can be added) or the typed name and last 4. Never both.
   const CARD_NAME = /^[A-Za-z][A-Za-z '\-.]{0,39}$/;
   function idnOf(p) {
-    if (p.manual) return { manual: p.manual };
-    const idn = { edipi: p.edipi };
-    if (p.firstName && p.lastName && CARD_NAME.test(p.firstName) && CARD_NAME.test(p.lastName)) idn.card_name = { first_name: p.firstName, last_name: p.lastName };
+    const idn = p.manual ? { manual: p.manual } : { edipi: p.edipi };
+    if (!p.manual && p.firstName && p.lastName && CARD_NAME.test(p.firstName) && CARD_NAME.test(p.lastName)) idn.card_name = { first_name: p.firstName, last_name: p.lastName };
+    // The birth date (front of the card, or typed for No CAC) goes to the server, which stores it
+    // once and works out the age group from it. It is never shown on this screen.
+    if (p.birthDate) idn.birth_date = p.birthDate;
     return idn;
+  }
+  // What is on file for this cadet decides the sex and age group pickers: filled in and locked when
+  // known, open when not. A sex picked here is stored the first time, so the next grader is not asked.
+  function applyProfile(res, sexName, ageSel, hintEl) {
+    const sexes = document.querySelectorAll(`input[name=${sexName}]`);
+    sexes.forEach((x) => { x.checked = !!res.sex && x.value === res.sex; x.disabled = !!res.sex; });
+    if (ageSel) { ageSel.value = res.age || ""; ageSel.disabled = !!res.age; }
+    if (hintEl) hintEl.textContent = [
+      res.sex ? "Sex is on file." : "Pick sex: it is saved for this cadet's next test.",
+      ageSel ? (res.age ? (res.ageFrom === "card" ? "Age group from the card's birth date." : "Age group from the birth date on file.") : "No birth date on file: pick the age group.") : "",
+    ].filter(Boolean).join(" ");
   }
   // Look the cadet up and decide whether this person may be graded. A cadet who is not in the
   // database yet is fine: they are added automatically the moment their score is started.
@@ -338,6 +355,7 @@
     const rows = [["Identified by", how]];
     if (!p.manual) rows.unshift(["Name on the card", cardName || "(back of card has no name)"]);
     rows.push(["Name in database", r.found ? r.name : r.new_name ? r.new_name + " (new)" : "not found"]);
+    if (r.kind !== "staff") rows.push(["Age group", r.age_group ? r.age_group + (r.age_group_from === "card" ? " (from the card)" : " (birth date on file)") : "not on file"]);
     let verdict, good = false, isNew = false, name = r.name;
     if (r.found && r.kind !== "cadet") verdict = `This card belongs to a ${roleLabel(r.role)}, not a cadet. Scan the cadet's card.`;
     else if (r.found && !p.manual && cardName && !p.manual && norm(cardName.replace(/ \w\.$/, "")) !== norm(r.name) && !r.via) verdict = "The card name and the database name do not match. Do not record. Check the cadet's ID.";
@@ -345,7 +363,7 @@
     else if (r.found) { good = true; verdict = p.manual ? "Found this cadet by name and last 4. Check it is the right person." : cardName ? "Verified: card and database agree." : "Registered cadet. The back of the card has no name, so only the database name is shown."; }
     else if (r.new_name) { good = true; isNew = true; name = r.new_name; verdict = "New cadet. They will be added automatically when you start their score." + (p.manual ? " Check the spelling and last 4: they are identified by name and last 4, not by a card." : ""); }
     else verdict = "This card has no readable name, so the cadet cannot be added from it. Scan the front of the card, or use No CAC and type the name and last 4.";
-    return { rows, verdict, good, isNew, name, idn };
+    return { rows, verdict, good, isNew, name, idn, sex: r.sex || null, age: r.age_group || null, ageFrom: r.age_group_from || null };
   }
   function drawVerify(v, res) {
     v.textContent = "";
@@ -357,14 +375,16 @@
   function resetRecord() {
     S.sex = null; S.age = null; S.cadet = null; S.eventId = null; S.ref = null;
     document.querySelectorAll("input[name=sex]").forEach((r) => (r.checked = false));
-    $("st1").disabled = false; $("st3").disabled = true; $("st4").disabled = true; $("verify").hidden = true; $("verify").textContent = "";
+    $("st1").disabled = false; $("st3").disabled = false; $("st4").disabled = true; $("verify").hidden = true; $("verify").textContent = "";
+    document.querySelectorAll("input[name=sex]").forEach((r) => (r.disabled = false));
+    if (!cadetScanner && $("scan-cadet")) cadetScanner = makeScanner($("scan-cadet"), "Scan the cadet's CAC", onCadetScan, { manual: true });
     for (const id of ["MDL", "HRP", "SDC", "PLK", "2MR", "runtime"]) $(id).value = "";
     banner("gradeOut"); $("gradeTable").textContent = ""; $("nextCadet").hidden = true; $("score").disabled = false;
     if (cadetScanner) cadetScanner.stop();
   }
   document.querySelectorAll("input[name=sex]").forEach((r) => r.addEventListener("change", () => {
-    S.sex = r.value; $("st3").disabled = false;         // IOCT is graded on sex only, no age group
-    if (!cadetScanner) cadetScanner = makeScanner($("scan-cadet"), "Scan the cadet's CAC", onCadetScan, { manual: true });
+    S.sex = r.value;                                    // IOCT is graded on sex only, no age group
+    $("st4").disabled = !(S.cadet && S.sex);
   }));
 
   async function onCadetScan(p) {
@@ -372,8 +392,12 @@
     try {
       const res = await checkCadet(p);
       drawVerify(v, res);
-      if (res.good) { S.cadet = { idn: res.idn, name: res.name }; $("st1").disabled = true; $("st4").disabled = false; }
-      else { S.cadet = null; $("st4").disabled = true; }
+      if (res.good) {
+        S.cadet = { idn: res.idn, name: res.name };
+        if (res.sex) S.sex = res.sex;
+        applyProfile(res, "sex", null, $("sexHint"));
+        $("st4").disabled = !S.sex;
+      } else { S.cadet = null; $("st4").disabled = true; }
     } catch (e) { v.className = "verify badv"; v.textContent = e.message; }
   }
 
@@ -396,13 +420,13 @@
     if (!rt) throw { message: "Enter the run time as m:ss, for example 2:35." };
     if (!DEMO.gate_station) throw { message: "The demo gate only works on the laptop running the server. The real gate hardware posts these reads itself." };
     const ms = (parseInt(rt[1], 10) * 60 + parseInt(rt[2], 10)) * 1000;
-    if (!S.eventId) { S.iSess = sid("IOCT"); S.ref = S.ref || uuid(); const ev = await api("POST", `/v0/sessions/${sid("IOCT")}/ioct/pair`, { ...S.cadet.idn, tag_uid: tag, client_ref: S.ref }); S.eventId = ev.event_id; }
+    if (!S.eventId) { S.iSess = sid("IOCT"); S.ref = S.ref || uuid(); const ev = await api("POST", `/v0/sessions/${sid("IOCT")}/ioct/pair`, { ...S.cadet.idn, sex: S.sex, tag_uid: tag, client_ref: S.ref }); S.eventId = ev.event_id; if (ev.profile && ev.profile.sex) S.sex = ev.profile.sex; }
     const base = Date.now() + 1000;           // the Vault only counts reads made after the pairing
     await api("POST", `/v0/sessions/${S.iSess}/gate-reads`, { tag_uid: tag, gate: "START", read_at_ms: base, gate_device: "START", client_ref: uuid() }, DEMO.gate_station);
     await api("POST", `/v0/sessions/${S.iSess}/gate-reads`, { tag_uid: tag, gate: "END", read_at_ms: base + ms, gate_device: "END", client_ref: uuid() }, DEMO.gate_station);
     const run = await api("POST", `/v0/events/${S.eventId}/ioct/compute`);
     const r = await api("POST", `/v0/events/${S.eventId}/submit`);
-    const col = S.standards.column_for_sex[S.sex], g = r.grading.by_column[col];
+    const col = r.grading.scoring_column || S.standards.column_for_sex[S.sex], g = r.grading.by_column[col];
     banner("gradeOut", g.result === "PASS" ? "ok" : "bad", `${S.cadet.name}: ${g.result}, grade ${g.grade}`,
       [`Time ${run.elapsed}`, `${g.points} points (${col} column)`, g.tab ? "TAB: A- or better, never has to be retaken." : "Not at the TAB level."]);
     $("gradeTable").textContent = "";
@@ -457,8 +481,8 @@
       const res = await checkCadet(p);
       drawVerify(v, res);
       if (res.good) {
-        B.pending = { idn: res.idn, name: res.name };
-        document.querySelectorAll("input[name=bsex]").forEach((x) => (x.checked = false)); $("b-age").value = "";
+        B.pending = { idn: res.idn, name: res.name, sex: res.sex, age: res.age };
+        applyProfile(res, "bsex", $("b-age"), $("b-addhint"));
         $("b-addbox").hidden = false; $("scan-batch").hidden = true;
       }
     } catch (e) { v.className = "verify badv"; v.textContent = e.message; }
@@ -471,8 +495,12 @@
     const btn = $("b-add"); btn.disabled = true;
     try {
       const ref = uuid();
-      const ev = await api("POST", `/v0/sessions/${sid("AFT")}/events`, { ...B.pending.idn, client_ref: ref });
-      B.cadets.push({ name: B.pending.name, eventId: ev.event_id, sex: sexEl.value, age, col: S.standards.column_for_sex[sexEl.value], values: {}, points: {}, submitted: false, result: null });
+      const ev = await api("POST", `/v0/sessions/${sid("AFT")}/events`, { ...B.pending.idn, sex: sexEl.value, client_ref: ref });
+      // What the server has on file wins: a sex already stored, and the age group on the session date.
+      const pf = ev.profile || {}, sex = pf.sex || sexEl.value, ag = pf.age_group || age;
+      B.cadets.push({ name: B.pending.name, eventId: ev.event_id, sex, age: ag, col: S.standards.column_for_sex[sex], values: {}, points: {}, submitted: false, result: null });
+      if (pf.conflicts && pf.conflicts.length) banner("b-setupOut", "info", B.pending.name + ": kept what is on file",
+        ["The " + pf.conflicts.map((f) => (f === "birth_date" ? "birth date" : f)).join(" and ") + " on file differ from this card or pick. Ask the OIC to correct the record if it is wrong."]);
       B.pending = null;                                        // the ID is not kept once the scorecard is open
       $("b-addbox").hidden = true; $("b-verify").hidden = true;
     } catch (e) {
@@ -561,7 +589,7 @@
     ptsCell.textContent = "…";
     try {
       const r = await api("POST", `/v0/events/${c.eventId}/components`, { component: code, raw_value: v, age_group: c.age, scoring_column: c.col });
-      c.values[code] = v; c.points[code] = r.points; ptsCell.textContent = r.points; input.classList.remove("err"); banner("b-out");
+      c.values[code] = v; c.points[code] = r.points; c.age = r.age_group; c.col = r.scoring_column; ptsCell.textContent = r.points; input.classList.remove("err"); banner("b-out");
     } catch (e) { ptsCell.textContent = ""; input.classList.add("err"); banner("b-out", "bad", "Not saved for " + c.name, [e.message]); }
     updateTabs();
   }
@@ -697,7 +725,7 @@
     };
     const edit = async () => {
       await loadStandards(); head();
-      panel.append(h("p", { class: "sub", text: "Change what is wrong. The original score is kept unchanged and marked replaced; this saves a new one. Every event is scored again using the sex and age group you pick here." }));
+      panel.append(h("p", { class: "sub", text: "Change what is wrong. The original score is kept unchanged and marked replaced; this saves a new one. Every event is scored again with the cadet's sex and birth date on file. Pick sex and age group only if they are not on file." }));
       const sexes = h("div", { class: "choice" }, ...["male", "female"].map((s) => h("label", {}, h("input", { type: "radio", name: "esx", value: s }), " " + (s === "male" ? "Male" : "Female"))));
       const age = h("select", { id: "eage" }, h("option", { value: "", text: "Choose…" }), ...S.standards.age_groups.map((a) => h("option", { value: a, text: a })));
       const reason = h("input", { id: "ereason", maxlength: "120", placeholder: "Why is this being changed? (required)", autocomplete: "off" });
@@ -711,7 +739,6 @@
       back.addEventListener("click", view);
       save.addEventListener("click", async () => {
         const sx = panel.querySelector("input[name=esx]:checked"), ag = age.value, why = reason.value.trim();
-        if (!sx || !ag) return banner("ovOut", "bad", "Pick the cadet's sex and age group", []);
         if (!why) return banner("ovOut", "bad", "Say why this is being changed", []);
         const missing = EVENTS.filter(([k]) => !inputs[k].value.trim()).map(([k]) => SHORT_EVT[k]);
         if (missing.length) return banner("ovOut", "bad", "Every event needs a result", ["Missing: " + missing.join(", ")]);
@@ -720,8 +747,10 @@
           let id = row.event_id;
           // A correction never changes the original: it is marked replaced and a new score points back at it.
           if (row.status !== "ENTERED") id = (await api("POST", `/v0/events/${id}/supersede`, { reason: why })).new_event_id;
-          const col = S.standards.column_for_sex[sx.value];
-          for (const [k] of EVENTS) await api("POST", `/v0/events/${id}/components`, { component: k, raw_value: inputs[k].value.trim(), age_group: ag, scoring_column: col });
+          const ctx = {};                                  // only what was picked; on-file values win on the server
+          if (ag) ctx.age_group = ag;
+          if (sx) ctx.scoring_column = S.standards.column_for_sex[sx.value];
+          for (const [k] of EVENTS) await api("POST", `/v0/events/${id}/components`, { component: k, raw_value: inputs[k].value.trim(), ...ctx });
           await api("POST", `/v0/events/${id}/submit`);
           close(); if (reload) reload();
         } catch (e) { banner("ovOut", "bad", "Not saved", [e.message + " If a correction was already opened, open the cadet's score again and finish it."]); save.disabled = false; if (reload) reload(); }

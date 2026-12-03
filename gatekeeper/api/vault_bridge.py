@@ -26,7 +26,7 @@ except ImportError:  # running from the repo: the Vault package sits in <repo>/v
     import muster_vault  # noqa: F401
 
 import scoring
-from muster_vault import attendance, audit, db, fitness, identity, ioct
+from muster_vault import attendance, audit, clock, db, fitness, identity, ioct
 from muster_vault.errors import (ChallengeError, InvalidTransition, NotFound,
                                  PermissionDenied, SignatureInvalid, TimingError, VaultError)
 
@@ -130,6 +130,10 @@ def _view(conn, event_id):
     elif card.get("ioct"):
         # IOCT: the Vault's computed time, graded with the DPE grade scale.
         view["grading"] = scoring.ioct_grade(card["ioct"]["elapsed_ms"])
+        sex = conn.execute("SELECT c.sex FROM fitness_event e JOIN cadet c ON c.id = e.cadet_id "
+                           "WHERE e.id = ?", (event_id,)).fetchone()["sex"]
+        if sex:
+            view["grading"]["scoring_column"] = scoring.COLUMN_FOR_SEX[sex]
     return view
 
 
@@ -150,7 +154,7 @@ def _legacy_same_name(conn, first, last):
     return rows[0] if rows else None
 
 
-def resolve_cadet_hash(conn, actor_id, barcode=None, edipi=None, manual=None, card_name=None):
+def _resolve_identity(conn, actor_id, barcode=None, edipi=None, manual=None, card_name=None):
     """Who is this cadet, and are they in the Vault yet? Returns the cadet's stored ID hash.
     A cadet seen for the first time is added right here (no separate sign-up step):
       - card scanned: the name printed on the card is used;
@@ -188,11 +192,63 @@ def resolve_cadet_hash(conn, actor_id, barcode=None, edipi=None, manual=None, ca
     return h
 
 
+# ---- birth date and sex: given once, then used for every score ----------------------
+
+def _cadet_by_hash_row(conn, edipi_hash):
+    return conn.execute("SELECT id, birth_date, sex FROM cadet WHERE edipi_hash = ? AND active = 1",
+                        (edipi_hash,)).fetchone()
+
+
+def _age_group(birth_date, day):
+    """The AFT age group on `day`, or None if under 17 (no AFT table) or no birth date."""
+    if not birth_date:
+        return None
+    try:
+        return scoring.age_group_for(identity.age_on(birth_date, day))
+    except scoring.ScoringError:
+        return None
+
+
+def profile_summary(conn, cadet_id, day=None):
+    """What the grading screen may know about a cadet: sex and today's age group. Never the
+    birth date itself."""
+    f = identity.cadet_profile_fields(conn, cadet_id)
+    day = day or clock.now_iso()[:10]
+    return {"sex": f["sex"], "has_birth_date": f["birth_date"] is not None,
+            "age_group": _age_group(f["birth_date"], day)}
+
+
+def resolve_cadet_hash(conn, actor_id, barcode=None, edipi=None, manual=None, card_name=None,
+                       birth_date=None, sex=None):
+    """Find (or add) the cadet, then fill in a birth date or sex that is not on file yet.
+    A stored value is never changed here; only the OIC corrects one (correct_profile).
+    Returns (hash, profile_result or None)."""
+    # Check both before anything is written: a bad value must not leave a half-added cadet.
+    birth_date, sex = identity.check_birth_date(birth_date), identity.check_sex(sex)
+    h = _resolve_identity(conn, actor_id, barcode, edipi, manual, card_name)
+    filled = None
+    if birth_date is not None or sex is not None:
+        row = _cadet_by_hash_row(conn, h)
+        if row is not None:
+            filled = identity.fill_profile(conn, actor_id, row["id"], birth_date, sex)
+    return h, filled
+
+
+def _with_profile(conn, view, edipi_hash, filled):
+    row = _cadet_by_hash_row(conn, edipi_hash)
+    if row is not None:
+        view["profile"] = profile_summary(conn, row["id"], view["scorecard"].get("session_date"))
+        if filled and filled["conflicts"]:
+            view["profile"]["conflicts"] = filled["conflicts"]
+    return view
+
+
 def open_event(conn, actor_id, session_id, barcode, client_ref=None, edipi=None,
-               manual=None, card_name=None):
-    edipi_hash = resolve_cadet_hash(conn, actor_id, barcode, edipi, manual, card_name)
+               manual=None, card_name=None, birth_date=None, sex=None):
+    edipi_hash, filled = resolve_cadet_hash(conn, actor_id, barcode, edipi, manual, card_name,
+                                            birth_date, sex)
     event_id = fitness.open_event(conn, actor_id, session_id, edipi_hash, client_ref)
-    return _view(conn, event_id)
+    return _with_profile(conn, _view(conn, event_id), edipi_hash, filled)
 
 
 def _session_row(r):
@@ -213,14 +269,42 @@ def sessions_list(conn):
     return {"count": len(rows), "sessions": [_session_row(r) for r in rows]}
 
 
-def add_component(conn, actor_id, event_id, component, raw_value, age_group, scoring_column):
-    """Contract v1: the grader sends the raw result and the scoring context. The points come
-    from the official tables (scoring.py), never from the client. One Vault call."""
+def scoring_context(conn, event_id, age_group=None, scoring_column=None):
+    """Which age group and column to score this event with. The cadet's stored sex and birth
+    date win (age on the session's date); the grader's picks are used only when nothing is
+    on file. Returns (age_group, column, where each came from)."""
+    row = conn.execute(
+        "SELECT c.birth_date, c.sex, s.session_date FROM fitness_event e "
+        "JOIN cadet c ON c.id = e.cadet_id JOIN test_session s ON s.id = e.session_id "
+        "WHERE e.id = ?", (event_id,)).fetchone()
+    if row is None:
+        raise NotFound(f"event {event_id} not found")
+    source = {"age_group": "grader", "scoring_column": "grader"}
+    if row["sex"]:
+        scoring_column = scoring.COLUMN_FOR_SEX[row["sex"]]
+        source["scoring_column"] = "sex_on_file"
+    if row["birth_date"]:
+        age = identity.age_on(row["birth_date"], row["session_date"])
+        age_group = scoring.age_group_for(age)        # under 17: ScoringError, 400
+        source["age_group"] = "birth_date_on_file"
+    if not age_group:
+        raise ValueError("Field 'age_group': required (no birth date on file for this cadet)")
+    if not scoring_column:
+        raise ValueError("Field 'scoring_column': required (no sex on file for this cadet)")
+    return age_group, scoring_column, source
+
+
+def add_component(conn, actor_id, event_id, component, raw_value, age_group=None,
+                  scoring_column=None):
+    """Contract v1: the grader sends the raw result. The points come from the official tables
+    (scoring.py), never from the client. The age group and column come from the cadet's
+    stored birth date and sex when they are on file. One Vault call."""
+    age_group, scoring_column, source = scoring_context(conn, event_id, age_group, scoring_column)
     points, raw_text = scoring.points(component, raw_value, age_group, scoring_column)
     fitness.record_component(conn, actor_id, event_id, component, raw_text, points)
     return {"event_id": event_id, "component": component, "raw_value": raw_text,
             "points": points, "age_group": age_group, "scoring_column": scoring_column,
-            "standards_status": scoring.STANDARDS_STATUS}
+            "context_source": source, "standards_status": scoring.STANDARDS_STATUS}
 
 
 def submit(conn, actor_id, event_id):
@@ -233,10 +317,11 @@ def submit(conn, actor_id, event_id):
 # in one transaction.
 
 def ioct_pair(conn, actor_id, session_id, barcode, tag_uid, client_ref=None, edipi=None,
-              manual=None, card_name=None):
-    edipi_hash = resolve_cadet_hash(conn, actor_id, barcode, edipi, manual, card_name)
+              manual=None, card_name=None, birth_date=None, sex=None):
+    edipi_hash, filled = resolve_cadet_hash(conn, actor_id, barcode, edipi, manual, card_name,
+                                            birth_date, sex)
     event_id = ioct.pair(conn, actor_id, session_id, edipi_hash, tag_uid, client_ref)
-    return _view(conn, event_id)
+    return _with_profile(conn, _view(conn, event_id), edipi_hash, filled)
 
 
 def gate_read(conn, actor_id, session_id, tag_uid, gate, read_at_ms, gate_device,
@@ -371,7 +456,39 @@ def cac_signin(conn, edipi, position):
             "name": f"{row['last_name']}, {row['first_name']}", "cadet_hash": h}
 
 
-def identity_lookup(conn, edipi=None, manual=None, card_name=None):
+def identity_lookup(conn, edipi=None, manual=None, card_name=None, birth_date=None):
+    """As _identity_lookup, plus what the grading screen needs: the cadet's sex and age group
+    today, from what is on file (or from the card's birth date for a cadet not on file yet).
+    The birth date itself is never returned."""
+    out = _identity_lookup(conn, edipi, manual, card_name)
+    birth_date = identity.check_birth_date(birth_date)
+    today = clock.now_iso()[:10]
+    row = None
+    if out.get("found") and out.get("kind") == "cadet":
+        if manual is not None:
+            key = identity.load_edipi_key()
+            c = identity.cadet_by_match_hash(conn, identity.hash_match(
+                manual["first_name"], manual["last_name"], manual["last4"], key))
+            row = c or _legacy_same_name(conn, manual["first_name"], manual["last_name"])
+        else:
+            row = _cadet_by_hash_row(conn, hash_identity(None, edipi))
+            if row is None and card_name is not None:
+                row = identity.cadet_by_match_hash(conn, identity.hash_match(
+                    card_name["first_name"], card_name["last_name"], edipi.strip()[-4:],
+                    identity.load_edipi_key()))
+    if row is not None:
+        p = profile_summary(conn, row["id"], today)
+        out.update({"sex": p["sex"], "age_group": p["age_group"],
+                    "age_group_from": "birth_date_on_file" if p["has_birth_date"] else None})
+        if not p["has_birth_date"] and birth_date:
+            out.update({"age_group": _age_group(birth_date, today), "age_group_from": "card"})
+    elif out.get("kind") != "staff":
+        out.update({"sex": None, "age_group": _age_group(birth_date, today),
+                    "age_group_from": "card" if birth_date else None})
+    return out
+
+
+def _identity_lookup(conn, edipi=None, manual=None, card_name=None):
     """A grader scans a cadet's card (or types name and last four) to confirm who it is. Returns
     the name the database holds, never the hash. Read only. A person not in the database yet is
     reported as found=False with `new_name`: they are added the moment they are first graded."""
@@ -576,3 +693,10 @@ def my_profile(conn, cadet_hash=None, actor_id=None):
         return out
     u = conn.execute("SELECT display_name, role FROM app_user WHERE id = ?", (actor_id,)).fetchone()
     return {"kind": "staff", "name": u["display_name"], "role": u["role"]}
+
+
+def correct_cadet_profile(conn, actor_id, cadet_id, reason, birth_date=None, sex=None):
+    """OIC: fix a stored birth date or sex. Answers with the new sex and age group, never the
+    birth date. Scores already saved are not re-scored (use supersede for that)."""
+    identity.correct_profile(conn, actor_id, cadet_id, reason, birth_date, sex)
+    return {"cadet_id": cadet_id, **profile_summary(conn, cadet_id)}

@@ -3,7 +3,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const fs = require("node:fs");
-const { parseCac, maskEdipi, decodeEdipi, CacParseError } = require("../cac_parse.js");
+const { parseCac, maskEdipi, decodeEdipi, decodeDate, ageOn, CacParseError } = require("../cac_parse.js");
 
 const cards = JSON.parse(fs.readFileSync(path.join(__dirname, "synthetic_front.json"), "utf8"));
 const normal = cards.filter((c) => !c.note);
@@ -58,10 +58,30 @@ test("edge cases: no middle initial, spaces in names, hyphenated name", () => {
   assert.deepEqual([twoWordFirst.firstName, twoWordFirst.middleInitial, twoWordFirst.lastName], ["Lee Ann", "O", "Oscar"]);
 });
 
-test("the parser never returns date of birth, card dates or card numbers", () => {
+test("the parser returns the birth date but never card dates or card numbers", () => {
   const r = parseCac(normal[0].front);
   assert.deepEqual(Object.keys(r).sort(),
-    ["branch", "category", "edipi", "firstName", "lastName", "middleInitial", "side"]);
+    ["birthDate", "branch", "category", "edipi", "firstName", "lastName", "middleInitial", "side"]);
+  assert.equal(parseCac(normal[0].back).birthDate, null);   // the back has no birth date
+});
+
+test("birth date: base 32 days since 1 January 1000, blank or impossible gives null", () => {
+  for (const c of cards) assert.equal(parseCac(c.front).birthDate, c.expect.birthDate, c.edipi);
+  assert.equal(decodeDate("0000"), null);                      // blank on the card
+  assert.equal(decodeDate("00G0"), null);                      // year 1045: not a real birth date
+  assert.equal(decodeDate("ZZZZ"), null);                      // not base 32
+  // Worked by hand: 2000-01-01 is 365,242 days after 1000-01-01, which is "B4LQ" in base 32.
+  assert.equal(decodeDate("B4LQ"), "2000-01-01");
+  const blank = cards[0].front.slice(0, -36) + "0000" + cards[0].front.slice(-32);
+  assert.equal(parseCac(blank).birthDate, null);
+});
+
+test("age on a test day counts a birthday only once it has happened", () => {
+  assert.equal(ageOn("2005-06-15", "2026-06-14"), 20);
+  assert.equal(ageOn("2005-06-15", "2026-06-15"), 21);
+  assert.equal(ageOn("2004-02-29", "2026-02-28"), 21);         // leap-day birthday
+  assert.equal(ageOn("2004-02-29", "2026-03-01"), 22);
+  assert.equal(ageOn(null, "2026-01-01"), null);
 });
 
 test("base 32 DoD ID decoding, including a leading zero", () => {

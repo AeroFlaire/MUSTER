@@ -1,28 +1,28 @@
 {
   "audit_head_at_export": {
-    "entry_hash": "faced1e5fd106d9b8d4f2d7fad1c1c2220b1a13f51a53654b36c2ed2cd3bab7c",
-    "seq": 63,
-    "ts": "2026-11-19T15:04:00.676Z"
+    "entry_hash": "ab0b3ede67f9da454b9799b3ac6fe9c941fe1174fa72a39ab322ae6dd268ef7f",
+    "seq": 76,
+    "ts": "2026-12-03T15:38:59.177Z"
   },
-  "batch_id": "1795100641213",
-  "created_at": "2026-11-19T15:04:01.214Z",
+  "batch_id": "1796312339716",
+  "created_at": "2026-12-03T15:38:59.720Z",
   "created_by": "De La Lima, Lane",
   "files": {
     "aft.csv": {
       "rows": 3,
-      "sha256": "37c8fc6435a545a9c9268da96bdd16705d40b0558fe34f410f488755b0040869"
+      "sha256": "8c05adca0a79d5a14175a00f33db574be49cc6c7d934eccb64a3c13fb92ae73c"
     },
     "attendance.csv": {
       "rows": 3,
-      "sha256": "2389395e99ad272cc2c83a5e5d682d502475a4120566b03ec99162b91df4cd33"
+      "sha256": "ded7c691148ec444738e9d5b7f4233303dda599469476d762046afd1c547272d"
     },
     "ioct.csv": {
       "rows": 1,
-      "sha256": "3149f9dffaae8c7501834a8ffebae18d026795fcf7b287be2a6bc577f537e787"
+      "sha256": "ea531b966dd2af36a4103a79a0140e2e847f45a288fd0b78b7da483791b1441e"
     }
   },
   "format": "MUSTER CSV v0 (API contract fields; AMS format is an open RFI)",
-  "integrity_check": "PASS (63 audit entries, every score and attendance row matches its audit trail)",
+  "integrity_check": "PASS (76 audit entries, every score and attendance row matches its audit trail)",
   "limits": [
     "No DoD ID and no ID hash: AMS matching by DoD ID is part of the open RFI.",
     "AFT age group and scoring column are not stored in the Vault yet.",

@@ -6,9 +6,12 @@
  *   - BACK   (Code 39, version "1", 18 characters): DoD ID, no name.
  *
  * WHAT IT RETURNS (and nothing else, on purpose)
- *   { side, edipi, firstName, middleInitial, lastName, category, branch }
- *   The barcode also holds a date of birth, card dates and internal card numbers.
- *   The parser never returns those, so nothing downstream can show or store them.
+ *   { side, edipi, firstName, middleInitial, lastName, category, branch, birthDate }
+ *   birthDate ("YYYY-MM-DD", front only, else null) is sent to the Gatekeeper only when a cadet
+ *   is first added (or has no birth date on file yet), so the AFT age group fills itself in from
+ *   then on. It is stored in the encrypted Vault, never shown on screen, logged or exported.
+ *   The barcode also holds card dates and internal card numbers. The parser never returns
+ *   those, so nothing downstream can show or store them.
  *
  * FRONT LAYOUT (version "M"), worked out from real cards and NOT from a published spec,
  * so it is only as good as the cards we have checked. Positions are 0-based.
@@ -20,6 +23,8 @@
  *                             or, on some cards, FIRST + " " + MI + LAST (see splitName)
  *   [L-37]     " "            separator
  *   last 36    fixed width    DOB(4) "US"(2) " "(1) CATEGORY(1) BRANCH(1) ...rest ignored
+ *              DOB is base 32, the number of days since 1 January 1000 (the same rule as
+ *              jkusner/CACBarcode, readdate()). "0000" or an impossible date gives null.
  *
  *   With fixed-width fields, names containing spaces ("Mary Ann", "De La Cruz") split
  *   correctly. In the variable layout we split at the FIRST space, which is right for
@@ -67,6 +72,31 @@
     return String(n).padStart(10, "0");
   }
 
+  const DAY_MS = 86400000;
+  const EPOCH_1000 = Date.UTC(1000, 0, 1);   // proleptic Gregorian, like Python's datetime
+
+  /** Base 32 day count since 1 Jan 1000 to "YYYY-MM-DD", or null if blank or implausible. */
+  function decodeDate(four) {
+    if (!/^[0-9A-V]{4}$/.test(four)) return null;
+    let n = 0;
+    for (const ch of four) n = n * 32 + B32.indexOf(ch);
+    if (n === 0) return null;
+    const d = new Date(EPOCH_1000 + n * DAY_MS);
+    const y = d.getUTCFullYear();
+    if (y < 1900 || y > 2100) return null;
+    return d.toISOString().slice(0, 10);
+  }
+
+  /** Whole years old on a given day ("YYYY-MM-DD"), or null. */
+  function ageOn(birthDate, onDay) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/;
+    const b = m.exec(birthDate || ""), t = m.exec(onDay || "");
+    if (!b || !t) return null;
+    let age = +t[1] - +b[1];
+    if (+t[2] < +b[2] || (+t[2] === +b[2] && +t[3] < +b[3])) age -= 1;
+    return age;
+  }
+
   function cleanName(s) {
     return s.replace(/\s+/g, " ").trim();
   }
@@ -87,6 +117,7 @@
       lastName,
       category: tail[7],
       branch: tail[8],
+      birthDate: decodeDate(tail.slice(0, 4)),
     };
   }
 
@@ -130,6 +161,7 @@
       lastName: null,
       category: raw[15],
       branch: raw[16],
+      birthDate: null,
     };
   }
 
@@ -148,5 +180,5 @@
     return "******" + String(edipi).slice(-4);
   }
 
-  return { parseCac, maskEdipi, decodeEdipi, CacParseError, CATEGORY, BRANCH };
+  return { parseCac, maskEdipi, decodeEdipi, decodeDate, ageOn, CacParseError, CATEGORY, BRANCH };
 });

@@ -59,6 +59,7 @@ CARDS = json.loads((REPO / "edge" / "scanner" / "tests" / "synthetic_front.json"
                    .read_text(encoding="utf-8"))
 EDIPIS = [c["edipi"] for c in CARDS]
 NAMES = sorted({c["expect"]["lastName"] for c in CARDS if c["expect"].get("lastName")})
+BIRTH = {c["edipi"]: c["expect"].get("birthDate") for c in CARDS}
 EVIDENCE = REPO / "docs" / "evidence"
 H = {"X-Contract-Version": "v1", "Content-Type": "application/json"}
 CTX = {"age_group": "17-21", "scoring_column": "M|C"}
@@ -169,7 +170,9 @@ def main() -> int:
     events = []
     raw = [("MDL", "340"), ("HRP", "60"), ("SDC", "1:30"), ("PLK", "3:40"), ("2MR", "13:15")]
     for e in ("9000000001", "9000000002", "9000000003"):
-        _, ev = call(tap.port, "POST", "/v0/sessions/1/events", {"edipi": e}, grader)
+        # like the phone: the card's birth date and the picked sex go with the first scan
+        _, ev = call(tap.port, "POST", "/v0/sessions/1/events",
+                     {"edipi": e, "birth_date": BIRTH[e], "sex": "male"}, grader)
         for comp, v in raw:
             call(tap.port, "POST", f"/v0/events/{ev['event_id']}/components",
                  {"component": comp, "raw_value": v, **CTX}, grader)
@@ -220,14 +223,18 @@ def main() -> int:
     name_leaks = [n for n in NAMES if n.encode() in wire]
     check("transit", "Recorded traffic has no readable cadet or staff name", not name_leaks,
           ", ".join(name_leaks) or f"0 of {len(NAMES)} names found")
+    dob_leaks = [d for d in BIRTH.values() if d and d.encode() in wire]
+    check("transit", "Recorded traffic has no readable date of birth", not dob_leaks,
+          ", ".join(dob_leaks) or "0 found (3 were sent)")
     tok_leaks = [k for k in (grader, oic) if k and k.encode() in wire]
     check("transit", "Recorded traffic has no readable sign-in token", not tok_leaks,
           f"{len(tok_leaks)} of 2 found")
     check("transit", "Recorded traffic has no readable HTTP (headers or JSON)",
           b"Authorization" not in wire and b"edipi" not in wire and b"HTTP/1.1" not in wire)
     log_text = "\n".join(server_log)
-    check("transit", "Server log has no DoD ID or token",
-          not any(x in log_text for x in EDIPIS) and grader not in log_text,
+    check("transit", "Server log has no DoD ID, date of birth or token",
+          not any(x in log_text for x in EDIPIS) and grader not in log_text
+          and not any(d and d in log_text for d in BIRTH.values()),
           f"{len(server_log)} log lines checked")
 
     server.shutdown()
@@ -249,6 +256,8 @@ def main() -> int:
     name_leaks = [n for n in NAMES if n.encode() in raw_bytes]
     check("rest", "Raw file bytes have no name", not name_leaks,
           ", ".join(name_leaks) or f"0 of {len(NAMES)} names found")
+    check("rest", "Raw file bytes have no date of birth",
+          not any(d and d.encode() in raw_bytes for d in BIRTH.values()), "3 stored, 0 readable")
     check("rest", "Raw file bytes have no ID hash and no score",
           not any(h.encode() in raw_bytes for h in hashes) and b"13:15" not in raw_bytes,
           f"{len(hashes)} hashes and the 2-mile time checked")
@@ -273,10 +282,14 @@ def main() -> int:
           hash_ok and known in hashes, f"{len(hashes)} hashes, all 64 hex characters")
     cadet_cols = [r[1] for r in conn.execute("PRAGMA table_info(cadet)")]
     extra = {c for c in cadet_cols} - {"id", "edipi_hash", "last_name", "first_name",
-                                       "company_id", "class_year", "active", "created_at"}
-    check("rest", "Only needed details kept about a cadet (no date of birth or card dates)",
-          not extra and not any("birth" in c or "dob" in c for c in cadet_cols),
-          ", ".join(cadet_cols))
+                                       "company_id", "class_year", "active", "created_at",
+                                       "match_hash", "birth_date", "sex"}
+    check("rest", "Only needed details kept about a cadet (birth date and sex for scoring; "
+          "no card dates)", not extra, ", ".join(cadet_cols))
+    stored = {r[0] for r in conn.execute("SELECT birth_date FROM cadet WHERE birth_date IS NOT NULL")}
+    check("rest", "With the key: the birth dates sent are stored once, on the cadet",
+          stored == {BIRTH[e] for e in ("9000000001", "9000000002", "9000000003")},
+          f"{len(stored)} cadets")
     check("rest", "Audit chain still verifies", audit.verify(conn).ok, str(audit.verify(conn)))
 
     # ---------------- EXPORT ----------------
@@ -288,8 +301,9 @@ def main() -> int:
     conn.close()
     blob = "".join(open(os.path.join(m["folder"], f), encoding="utf-8").read()
                    for f in os.listdir(m["folder"]))
-    check("export", "AMS export has no DoD ID and no ID hash",
-          not any(x in blob for x in EDIPIS) and not any(h in blob for h in hashes),
+    check("export", "AMS export has no DoD ID, no ID hash and no date of birth",
+          not any(x in blob for x in EDIPIS) and not any(h in blob for h in hashes)
+          and not any(d and d in blob for d in BIRTH.values()),
           ", ".join(f"{k} {v['rows']} rows" for k, v in m["files"].items()))
     sample = EVIDENCE / "sample-export"
     shutil.rmtree(sample, ignore_errors=True)
@@ -322,7 +336,8 @@ def write_report(m):
         "How: the script starts the real Gatekeeper app over HTTPS with the same TLS setup as "
         "`start_app.ps1 -Https`, puts a relay in front of it that records every byte on the "
         "wire, and uses the app the way the phone does (grader and OIC sign in by card, three "
-        "AFT scores, one OIC correction, one IOCT run). Then it reads the database file as raw "
+        "AFT scores sent with the card's birth date and a sex, one OIC correction, one IOCT "
+        "run). Then it reads the database file as raw "
         "bytes, opens it with and without the key, and runs the AMS export.",
         "",
     ]
