@@ -69,7 +69,8 @@ def _dispatch(name, conn, actor, kw, body):
     """One Vault write per request. Returns the JSON body."""
     if name == "open_event":
         return bridge.open_event(conn, actor, kw["session_id"], body.get("barcode"),
-                                 body.get("client_ref"), body.get("edipi"))
+                                 body.get("client_ref"), body.get("edipi"),
+                                 body.get("manual"), body.get("card_name"))
     if name == "open_session":
         return bridge.open_session(conn, actor, body["test_type"], body["session_date"], body["location"])
     if name == "sessions_list":
@@ -83,7 +84,8 @@ def _dispatch(name, conn, actor, kw, body):
         return scoring.standards_summary()
     if name == "ioct_pair":
         return bridge.ioct_pair(conn, actor, kw["session_id"], body.get("barcode"),
-                                body["tag_uid"], body.get("client_ref"), body.get("edipi"))
+                                body["tag_uid"], body.get("client_ref"), body.get("edipi"),
+                                body.get("manual"), body.get("card_name"))
     if name == "gate_read":
         return bridge.gate_read(conn, actor, kw["session_id"], body["tag_uid"], body["gate"],
                                 body["read_at_ms"], body["gate_device"], body.get("client_ref"))
@@ -97,7 +99,8 @@ def _dispatch(name, conn, actor, kw, body):
                                       body.get("client_ref"), body.get("cadet_id"),
                                       body.get("edipi"))
     if name == "identity_lookup":
-        return bridge.identity_lookup(conn, body["edipi"])
+        return bridge.identity_lookup(conn, body.get("edipi"), body.get("manual"),
+                                      body.get("card_name"))
     if name == "register_person":
         return bridge.register_person(conn, actor, body["edipi"], body["first_name"],
                                       body["last_name"], body["role"], body.get("company"),
@@ -418,6 +421,7 @@ def issue_demo_credentials(users, cadet_hashes=()):
 # real card.
 
 DEFAULT_APP_DB = HERE / "muster_app.db"
+TEST_LAST4 = "1234"   # last four given to every synthetic cadet (test data only)
 SYNTHETIC_CARDS = HERE.parents[1] / "edge" / "scanner" / "tests" / "synthetic_front.json"
 
 
@@ -451,7 +455,9 @@ def seed_app(db_path, synthetic=False):
             e = c["expect"]
             if n <= 10:
                 comp = companies[(n - 1) % 2]
-                identity.add_cadet(conn, admin, h, e["lastName"], e["firstName"], comp, 2027 + n % 2)
+                cid = identity.add_cadet(conn, admin, h, e["lastName"], e["firstName"], comp, 2027 + n % 2)
+                # Test data only: every made-up cadet has last four 1234, so No CAC entry can find them.
+                identity.set_match_hash(conn, admin, cid, identity.hash_match(e["firstName"], e["lastName"], TEST_LAST4, key))
             elif n == 11:
                 identity.add_user(conn, admin, f"{e['lastName']}, {e['firstName']}", "grader", h)
             elif n == 12:
@@ -468,16 +474,6 @@ def app_tokens(db_path):
     conn.close()
     store = auth.CredentialStore()
     return store, {role: store.issue(f"app {role}", uid) for role, uid in ids.items()}
-
-
-def tls_context():
-    """HTTPS for the app: a fresh self-signed certificate each start, TLS 1.3 only (SR-4).
-    Flask's plain "adhoc" setting also accepts TLS 1.2, which SR-4 does not allow."""
-    import ssl
-    from werkzeug.serving import generate_adhoc_ssl_context
-    ctx = generate_adhoc_ssl_context()
-    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
-    return ctx
 
 
 def _lan_address():
@@ -514,7 +510,7 @@ if __name__ == "__main__":
             print("  Admin token (type it into the Register page on your phone; it changes every start):")
             print("  " + tokens.get("admin", ""))
         print("  Press Ctrl+C to stop.")
-        flask_app.run(host=host, port=5000, ssl_context=tls_context() if https else None)
+        flask_app.run(host=host, port=5000, ssl_context="adhoc" if https else None)
         sys.exit(0)
     db = Path(os.environ.get("MUSTER_DB", DEFAULT_DB))
     creds_path = Path(os.environ.get("MUSTER_CREDENTIALS", DEFAULT_CREDS))

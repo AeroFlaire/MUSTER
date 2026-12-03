@@ -133,8 +133,64 @@ def _view(conn, event_id):
     return view
 
 
-def open_event(conn, actor_id, session_id, barcode, client_ref=None, edipi=None):
-    edipi_hash = hash_identity(barcode, edipi)
+def _nice(name):
+    n = " ".join(name.split())
+    return n.title() if n.isupper() else n
+
+
+def _legacy_same_name(conn, first, last):
+    """Cadets registered before name+last-four matching existed have no match hash, so their last
+    four cannot be checked. A typed name that matches exactly one of them is that person (a second
+    cadet with the same name is refused: scan the card instead)."""
+    rows = conn.execute("SELECT id, edipi_hash, last_name, first_name FROM cadet WHERE active = 1 "
+                        "AND match_hash IS NULL AND upper(first_name) = ? AND upper(last_name) = ?",
+                        (" ".join(first.upper().split()), " ".join(last.upper().split()))).fetchall()
+    if len(rows) > 1:
+        raise ValueError("More than one registered cadet has this name. Scan the cadet's CAC instead.")
+    return rows[0] if rows else None
+
+
+def resolve_cadet_hash(conn, actor_id, barcode=None, edipi=None, manual=None, card_name=None):
+    """Who is this cadet, and are they in the Vault yet? Returns the cadet's stored ID hash.
+    A cadet seen for the first time is added right here (no separate sign-up step):
+      - card scanned: the name printed on the card is used;
+      - no card: the grader's typed first name, last name and last four of the DoD ID.
+    The same name and last four always find the same cadet again. Only a keyed hash of them is
+    kept, never the last four. The audit entry says how the cadet was identified."""
+    key = identity.load_edipi_key()
+    if manual is not None:
+        first, last, l4 = manual["first_name"].strip(), manual["last_name"].strip(), manual["last4"].strip()
+        mh = identity.hash_match(first, last, l4, key)
+        row = identity.cadet_by_match_hash(conn, mh)
+        if row is not None:
+            return row["edipi_hash"]
+        old = _legacy_same_name(conn, first, last)
+        if old is not None:                         # registered earlier: from now on the last 4 is checked
+            identity.set_match_hash(conn, actor_id, old["id"], mh)
+            return old["edipi_hash"]
+        h = identity.hash_manual(first, last, l4, key)
+        identity.enroll_cadet(conn, actor_id, h, _nice(last), _nice(first), mh, "manual")
+        return h
+    h = hash_identity(barcode, edipi)
+    row = conn.execute("SELECT id, match_hash FROM cadet WHERE edipi_hash = ?", (h,)).fetchone()
+    if edipi is None or card_name is None:
+        return h                                   # a test barcode, or no name to go on
+    first, last, l4 = card_name["first_name"].strip(), card_name["last_name"].strip(), edipi.strip()[-4:]
+    mh = identity.hash_match(first, last, l4, key)
+    if row is not None:
+        if row["match_hash"] is None:
+            identity.set_match_hash(conn, actor_id, row["id"], mh)
+        return h
+    same = identity.cadet_by_match_hash(conn, mh)  # added earlier without a card
+    if same is not None:
+        return same["edipi_hash"]
+    identity.enroll_cadet(conn, actor_id, h, _nice(last), _nice(first), mh, "cac")
+    return h
+
+
+def open_event(conn, actor_id, session_id, barcode, client_ref=None, edipi=None,
+               manual=None, card_name=None):
+    edipi_hash = resolve_cadet_hash(conn, actor_id, barcode, edipi, manual, card_name)
     event_id = fitness.open_event(conn, actor_id, session_id, edipi_hash, client_ref)
     return _view(conn, event_id)
 
@@ -176,8 +232,9 @@ def submit(conn, actor_id, event_id):
 # Same rule: one Vault call per POST, and the Vault writes the record and its audit entry
 # in one transaction.
 
-def ioct_pair(conn, actor_id, session_id, barcode, tag_uid, client_ref=None, edipi=None):
-    edipi_hash = hash_identity(barcode, edipi)
+def ioct_pair(conn, actor_id, session_id, barcode, tag_uid, client_ref=None, edipi=None,
+              manual=None, card_name=None):
+    edipi_hash = resolve_cadet_hash(conn, actor_id, barcode, edipi, manual, card_name)
     event_id = ioct.pair(conn, actor_id, session_id, edipi_hash, tag_uid, client_ref)
     return _view(conn, event_id)
 
@@ -314,12 +371,29 @@ def cac_signin(conn, edipi, position):
             "name": f"{row['last_name']}, {row['first_name']}", "cadet_hash": h}
 
 
-def identity_lookup(conn, edipi):
-    """A grader scans a cadet's card to confirm who it is. Returns the name the database holds,
-    never the hash. Read only."""
+def identity_lookup(conn, edipi=None, manual=None, card_name=None):
+    """A grader scans a cadet's card (or types name and last four) to confirm who it is. Returns
+    the name the database holds, never the hash. Read only. A person not in the database yet is
+    reported as found=False with `new_name`: they are added the moment they are first graded."""
+    key = identity.load_edipi_key()
+    if manual is not None:
+        mh = identity.hash_match(manual["first_name"], manual["last_name"], manual["last4"], key)
+        c = identity.cadet_by_match_hash(conn, mh)
+        if c is not None:
+            return {"found": True, "kind": "cadet", "name": f"{c['last_name']}, {c['first_name']}",
+                    "role": "cadet", "via": "name_and_last4"}
+        old = _legacy_same_name(conn, manual["first_name"], manual["last_name"])
+        if old is not None:
+            return {"found": True, "kind": "cadet", "name": f"{old['last_name']}, {old['first_name']}",
+                    "role": "cadet", "via": "name_only"}
+        return {"found": False, "kind": "unknown", "name": None, "role": None,
+                "new_name": f"{_nice(manual['last_name'].strip())}, {_nice(manual['first_name'].strip())}"}
     h = hash_identity(None, edipi)
     c = conn.execute("SELECT last_name, first_name FROM cadet WHERE edipi_hash = ? AND active = 1",
                      (h,)).fetchone()
+    if c is None and card_name is not None:
+        mh = identity.hash_match(card_name["first_name"], card_name["last_name"], edipi.strip()[-4:], key)
+        c = identity.cadet_by_match_hash(conn, mh)
     if c is not None:
         return {"found": True, "kind": "cadet", "name": f"{c['last_name']}, {c['first_name']}",
                 "role": "cadet"}
@@ -327,7 +401,10 @@ def identity_lookup(conn, edipi):
                      (h,)).fetchone()
     if u is not None:
         return {"found": True, "kind": "staff", "name": u["display_name"], "role": u["role"]}
-    return {"found": False, "kind": "unknown", "name": None, "role": None}
+    out = {"found": False, "kind": "unknown", "name": None, "role": None}
+    if card_name is not None:
+        out["new_name"] = f"{_nice(card_name['last_name'].strip())}, {_nice(card_name['first_name'].strip())}"
+    return out
 
 
 def _company_id(conn, actor_id, name):

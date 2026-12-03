@@ -112,6 +112,22 @@ def check_field(field, kind, value):
     elif kind == "edipi":
         if not isinstance(value, str) or not re.match(r"^\d{10}$", value.strip()):
             return validation_error(field, "must be 10 digits")
+    elif kind == "manual_id":
+        # A grader with no working CAC types the cadet's name and the last four of the DoD ID.
+        if (not isinstance(value, dict) or set(value) != {"first_name", "last_name", "last4"}
+                or not all(isinstance(v, str) for v in value.values())):
+            return validation_error(field, "must be an object with first_name, last_name and last4")
+        if not re.fullmatch(r"\d{4}", value["last4"].strip()):
+            return validation_error(field, "last4 must be exactly 4 digits")
+        for k in ("first_name", "last_name"):
+            if not re.fullmatch(r"[A-Za-z][A-Za-z '\-\.]{0,39}", value[k].strip()):
+                return validation_error(field, f"{k} must be 1 to 40 letters")
+    elif kind == "card_name":
+        # The name printed on the scanned card, sent beside the ID so a new cadet can be added.
+        if (not isinstance(value, dict) or set(value) != {"first_name", "last_name"}
+                or not all(isinstance(v, str) and re.fullmatch(r"[A-Za-z][A-Za-z '\-\.]{0,39}", v.strip())
+                           for v in value.values())):
+            return validation_error(field, "must be an object with first_name and last_name (letters)")
     elif kind == "position":
         if value not in ("grader", "cadet"):
             return validation_error(field, "must be 'grader' or 'cadet'")
@@ -134,7 +150,7 @@ def validate_body(spec):
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
         return validation_error("body", "must be a JSON object")
-    who = [f for f in ("barcode", "edipi", "cadet_id") if f in spec]
+    who = [f for f in ("barcode", "edipi", "cadet_id", "manual") if f in spec]
     if len(who) > 1 and len([f for f in who if f in body]) != 1:  # who is this person? exactly one way
         return validation_error("barcode", "send exactly one of " + ", ".join(who))
     for field, (kind, required) in spec.items():
@@ -164,7 +180,8 @@ ROUTES = [
      None, None),
     ("POST", "/v0/sessions/<int:session_id>/close", OIC, 200, "session_closed", None, "any", None),
     ("POST", "/v0/sessions/<int:session_id>/events", GRADER, 201, "aft_event_entered",
-     {"barcode": ("str", False), "edipi": ("edipi", False), "client_ref": ("str", False)},
+     {"barcode": ("str", False), "edipi": ("edipi", False), "manual": ("manual_id", False),
+      "card_name": ("card_name", False), "client_ref": ("str", False)},
      "AFT", None),
     ("POST", "/v0/events/<int:event_id>/components", GRADER, 200, "component",
      {"component": ("component", True), "raw_value": ("str", True),
@@ -194,7 +211,8 @@ ROUTES = [
     ("POST", "/v0/auth/cac-signin", None, 200, "cac_signin",
      {"edipi": ("edipi", True), "position": ("position", True)}, None, None),
     ("POST", "/v0/identity/lookup", GRADER, 200, "identity_lookup",
-     {"edipi": ("edipi", True)}, None, None),
+     {"edipi": ("edipi", False), "manual": ("manual_id", False),
+      "card_name": ("card_name", False)}, None, None),
     ("POST", "/v0/admin/register", {"admin"}, 201, "register_person",
      {"edipi": ("edipi", True), "first_name": ("str", True), "last_name": ("str", True),
       "role": ("person_role", True), "company": ("company", False),
@@ -206,7 +224,8 @@ ROUTES = [
     ("GET", "/v0/cadets/<int:cadet_id>", OIC, 200, "cadet_profile", None, None, None),
     ("GET", "/v0/me", GRADER | OIC | {"instructor"}, 200, "my_profile", None, None, None),
     ("POST", "/v0/sessions/<int:session_id>/ioct/pair", GRADER, 201, "ioct_event_paired",
-     {"barcode": ("str", False), "edipi": ("edipi", False), "tag_uid": ("str", True),
+     {"barcode": ("str", False), "edipi": ("edipi", False), "manual": ("manual_id", False),
+      "card_name": ("card_name", False), "tag_uid": ("str", True),
       "client_ref": ("str", False)}, "IOCT", None),
     ("POST", "/v0/sessions/<int:session_id>/gate-reads", {"gate_station", "oic"}, 201, "gate_read",
      {"tag_uid": ("str", True), "gate": ("gate", True), "read_at_ms": ("int", True),

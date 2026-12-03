@@ -115,19 +115,48 @@
   const READER_OPTIONS = { formats: ["PDF417", "Code39"], tryHarder: true, tryRotate: true, tryDownscale: true, tryInvert: false, maxNumberOfSymbols: 1 };
   const SCHEDULE = [{ full: false, deg: 0 }, { full: false, deg: 0 }, { full: true, deg: 0 }, { full: false, deg: 7 }, { full: false, deg: -7 }, { full: false, deg: 14 }, { full: false, deg: -14 }];
 
-  function makeScanner(host, label, onScan) {
+  // No CAC (camera not working, card not on hand): the grader types the cadet's name and the
+  // last four of the DoD ID. Never used for signing in, only to identify a cadet being graded.
+  function manualForm(onScan) {
+    const first = h("input", { type: "text", autocomplete: "off", maxlength: "40", placeholder: "First name" });
+    const last = h("input", { type: "text", autocomplete: "off", maxlength: "40", placeholder: "Last name" });
+    const l4 = h("input", { type: "text", inputmode: "numeric", autocomplete: "off", maxlength: "4", placeholder: "Last 4 of DoD ID", pattern: "[0-9]{4}" });
+    const go = h("button", { class: "btn", type: "button", text: "Use these details" });
+    const msg = h("div", { class: "status", role: "status" });
+    const det = h("details", { class: "nocac" }, h("summary", { text: "No CAC? Enter name and last 4 of the DoD ID" }),
+      h("p", { class: "hint", text: "Use this if the camera does not work or the cadet has no card. The same name and last 4 always find the same cadet." }),
+      h("div", { class: "grid" }, h("label", {}, "First name", first), h("label", {}, "Last name", last), h("label", {}, "Last 4 of DoD ID", l4)), go, msg);
+    const NAME = /^[A-Za-z][A-Za-z '\-.]{0,39}$/;
+    function submit() {
+      const f = first.value.trim(), l = last.value.trim(), d = l4.value.trim();
+      if (!NAME.test(f) || !NAME.test(l)) { msg.textContent = "Enter the first and last name (letters only)."; msg.classList.add("bad"); return; }
+      if (!/^\d{4}$/.test(d)) { msg.textContent = "The last 4 of the DoD ID must be exactly 4 digits."; msg.classList.add("bad"); return; }
+      msg.textContent = ""; msg.classList.remove("bad");
+      first.value = ""; last.value = ""; l4.value = ""; det.open = false;
+      onScan({ manual: { first_name: f, last_name: l, last4: d } });
+    }
+    go.addEventListener("click", submit);
+    for (const el of [first, last, l4]) el.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } });
+    return det;
+  }
+
+  function makeScanner(host, label, onScan, opts) {
     const video = h("video", { playsinline: "", muted: "", autoplay: "" });
     const guide = h("div", { class: "guide" });
     const vf = h("div", { class: "viewfinder", hidden: "" }, video, guide);
     const status = h("div", { class: "status", role: "status" });
     const startBtn = h("button", { class: "btn", type: "button", text: label || "Start camera" });
     const stopBtn = h("button", { class: "btn ghost", type: "button", text: "Stop camera", hidden: "" });
-    const paste = h("input", { type: "password", autocomplete: "off", placeholder: "Paste a barcode string (test cards only)" });
-    const pasteBtn = h("button", { class: "btn ghost", type: "button", text: "Use pasted barcode" });
-    const det = h("details", {}, h("summary", { text: "No camera? Paste a test barcode" }), h("div", { class: "paste" }, paste, pasteBtn));
+    const paste = h("input", { type: "password", autocomplete: "off", placeholder: "Click here, then scan the card with a USB scanner (or paste a barcode)", "aria-label": "Barcode from a USB scanner or pasted" });
+    const pasteBtn = h("button", { class: "btn ghost", type: "button", text: "Use this barcode" });
+    const det = h("details", { class: "usb" }, h("summary", { text: "Have a USB barcode scanner? Scan here" }), h("div", { class: "paste" }, paste, pasteBtn));
+    if (window.matchMedia && matchMedia("(pointer:fine)").matches) det.open = true;   // computers: ready for a USB scanner
     host.textContent = "";
     host.classList.add("scanner");
-    host.append(h("div", { class: "row" }, startBtn, stopBtn), vf, status, det);
+    host.append(h("div", { class: "row" }, startBtn, stopBtn), vf, status);
+    host.append(h("div", { class: "or", text: "Camera not reading the card? Use one of these instead." }));
+    if (opts && opts.manual) host.append(manualForm(onScan));
+    host.append(det);
 
     const canvas = document.createElement("canvas");
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
@@ -187,9 +216,17 @@
       }
       say("Starting camera…");
       try { await loadReader(); } catch (_) { say("Could not load the barcode reader.", true); return; }
+      const tryOpen = (video) => navigator.mediaDevices.getUserMedia({ audio: false, video });
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
-      } catch (e) { say(e && e.name === "NotAllowedError" ? "Camera permission was denied. Allow it for this site and try again." : "Could not open the camera.", true); return; }
+        try { stream = await tryOpen({ facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }); }
+        catch (e) { if (e && (e.name === "NotAllowedError" || e.name === "NotFoundError")) throw e; stream = await tryOpen(true); }   // plain webcam settings as a fallback
+      } catch (e) {
+        const n = e && e.name, tail = " You can use No CAC or a USB scanner below instead.";
+        say(n === "NotAllowedError" ? "Camera permission was denied. Allow the camera for this site in the browser's address bar, then try again." + tail
+          : n === "NotFoundError" ? "No camera was found on this computer." + tail
+          : n === "NotReadableError" ? "The camera is busy. Close other apps that use it (Teams, Zoom) and try again." + tail
+          : "Could not open the camera." + tail, true); return;
+      }
       const track = stream.getVideoTracks()[0];
       try { await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }); } catch (_) {}
       video.srcObject = stream; await video.play().catch(() => {});
@@ -199,12 +236,32 @@
     }
     startBtn.addEventListener("click", start);
     stopBtn.addEventListener("click", () => { stop(); say(""); });
+    paste.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); pasteBtn.click(); } });   // USB scanners end with Enter
     pasteBtn.addEventListener("click", () => { const v = paste.value; paste.value = ""; if (v.trim()) decoded(v.trim()); });
     const api_ = { stop, say };
     scanners.push(api_);
     return api_;
   }
   document.addEventListener("visibilitychange", () => { if (document.hidden) scanners.forEach((s) => s.stop()); });
+
+  // A USB barcode scanner types the barcode like a keyboard. If nothing is focused, send those keys to the
+  // visible barcode box so the person can just scan.
+  document.addEventListener("keydown", (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1) return;
+    const a = document.activeElement;
+    if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
+    const box = [...document.querySelectorAll(".scanner .paste input")].find((i) => i.offsetParent !== null);
+    if (box) box.focus();
+  });
+
+  // ---------------- help ----------------
+  function openHelp() { $("help").hidden = false; $("helpClose").focus(); }
+  function closeHelp() { $("help").hidden = true; $("helpBtn").focus(); }
+  $("helpBtn").addEventListener("click", openHelp);
+  $("helpLink").addEventListener("click", openHelp);
+  $("helpClose").addEventListener("click", closeHelp);
+  $("help").addEventListener("click", (e) => { if (e.target === $("help")) closeHelp(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("help").hidden) closeHelp(); });
 
   // ---------------- home, position, sign-in ----------------
   document.querySelectorAll("[data-test]").forEach((b) => b.addEventListener("click", () => {
@@ -261,7 +318,40 @@
     document.querySelectorAll("[data-gtab]").forEach((b) => b.classList.toggle("on", b.dataset.gtab === t));
     $("g-record").hidden = t !== "record"; $("g-results").hidden = t !== "results";
   }
-  document.querySelectorAll("[data-gtab]").forEach((b) => b.addEventListener("click", () => gTab(b.dataset.gtab)));
+  document.querySelectorAll("[data-gtab]").forEach((b) => b.addEventListener("click", () => { gTab(b.dataset.gtab); if (b.dataset.gtab === "results") $("refreshAll").click(); }));   // load the list as soon as the tab opens
+
+  // How the server is told who the cadet is: the scanned ID (with the name printed on the card, so
+  // a new cadet can be added) or the typed name and last 4. Never both.
+  const CARD_NAME = /^[A-Za-z][A-Za-z '\-.]{0,39}$/;
+  function idnOf(p) {
+    if (p.manual) return { manual: p.manual };
+    const idn = { edipi: p.edipi };
+    if (p.firstName && p.lastName && CARD_NAME.test(p.firstName) && CARD_NAME.test(p.lastName)) idn.card_name = { first_name: p.firstName, last_name: p.lastName };
+    return idn;
+  }
+  // Look the cadet up and decide whether this person may be graded. A cadet who is not in the
+  // database yet is fine: they are added automatically the moment their score is started.
+  async function checkCadet(p) {
+    const cardName = !p.manual && p.lastName ? `${p.lastName}, ${p.firstName}${p.middleInitial ? " " + p.middleInitial + "." : ""}` : "";
+    const idn = idnOf(p), r = await api("POST", "/v0/identity/lookup", idn);
+    const how = p.manual ? "Typed name and last 4 (no CAC)" : "Card ending " + CacParse.maskEdipi(p.edipi).slice(-4);
+    const rows = [["Identified by", how]];
+    if (!p.manual) rows.unshift(["Name on the card", cardName || "(back of card has no name)"]);
+    rows.push(["Name in database", r.found ? r.name : r.new_name ? r.new_name + " (new)" : "not found"]);
+    let verdict, good = false, isNew = false, name = r.name;
+    if (r.found && r.kind !== "cadet") verdict = `This card belongs to a ${roleLabel(r.role)}, not a cadet. Scan the cadet's card.`;
+    else if (r.found && !p.manual && cardName && !p.manual && norm(cardName.replace(/ \w\.$/, "")) !== norm(r.name) && !r.via) verdict = "The card name and the database name do not match. Do not record. Check the cadet's ID.";
+    else if (r.found && r.via === "name_only") { good = true; verdict = "A registered cadet has this name. Their last 4 cannot be checked yet. Confirm it is the right person: the last 4 you typed is used from now on."; }
+    else if (r.found) { good = true; verdict = p.manual ? "Found this cadet by name and last 4. Check it is the right person." : cardName ? "Verified: card and database agree." : "Registered cadet. The back of the card has no name, so only the database name is shown."; }
+    else if (r.new_name) { good = true; isNew = true; name = r.new_name; verdict = "New cadet. They will be added automatically when you start their score." + (p.manual ? " Check the spelling and last 4: they are identified by name and last 4, not by a card." : ""); }
+    else verdict = "This card has no readable name, so the cadet cannot be added from it. Scan the front of the card, or use No CAC and type the name and last 4.";
+    return { rows, verdict, good, isNew, name, idn };
+  }
+  function drawVerify(v, res) {
+    v.textContent = "";
+    v.append(h("dl", {}, ...res.rows.flatMap(([k, val]) => [h("dt", { text: k }), h("dd", { text: val })])));
+    v.classList.add(res.good ? "good" : "badv"); v.append(h("div", { class: "verdict", text: res.verdict }));
+  }
 
   let cadetScanner = null;
   function resetRecord() {
@@ -274,27 +364,15 @@
   }
   document.querySelectorAll("input[name=sex]").forEach((r) => r.addEventListener("change", () => {
     S.sex = r.value; $("st3").disabled = false;         // IOCT is graded on sex only, no age group
-    if (!cadetScanner) cadetScanner = makeScanner($("scan-cadet"), "Scan the cadet's CAC", onCadetScan);
+    if (!cadetScanner) cadetScanner = makeScanner($("scan-cadet"), "Scan the cadet's CAC", onCadetScan, { manual: true });
   }));
 
   async function onCadetScan(p) {
-    const cardName = p.lastName ? `${p.lastName}, ${p.firstName}${p.middleInitial ? " " + p.middleInitial + "." : ""}` : "";
-    const last4 = CacParse.maskEdipi(p.edipi).slice(-4), edipi = p.edipi;
     const v = $("verify"); v.hidden = false; v.className = "verify"; v.textContent = "Checking the database…";
     try {
-      const r = await api("POST", "/v0/identity/lookup", { edipi });
-      const dl = h("dl", {}, h("dt", { text: "Name on the card" }), h("dd", { text: cardName || "(back of card has no name)" }),
-        h("dt", { text: "Name in database" }), h("dd", { text: r.found ? r.name : "not found" }),
-        h("dt", { text: "Card ID" }), h("dd", { text: "ending " + last4 }),
-        h("dt", { text: "Registered as" }), h("dd", { text: r.found ? roleLabel(r.role) : "nobody" }));
-      v.textContent = ""; v.append(dl);
-      let verdict, good = false;
-      if (!r.found) verdict = "This card is not registered. The cadet must be added first (Admin: register people).";
-      else if (r.kind !== "cadet") verdict = `This card belongs to a ${roleLabel(r.role)}, not a cadet. Scan the cadet's card.`;
-      else if (cardName && norm(cardName.replace(/ \w\.$/, "")) !== norm(r.name)) verdict = "The card name and the database name do not match. Do not record. Check the cadet's ID.";
-      else { good = true; verdict = cardName ? "Verified: card and database agree." : "Registered cadet. The back of the card has no name, so only the database name is shown."; }
-      v.classList.add(good ? "good" : "badv"); v.append(h("div", { class: "verdict", text: verdict }));
-      if (good) { S.cadet = { edipi, name: r.name }; $("st1").disabled = true; $("st4").disabled = false; }
+      const res = await checkCadet(p);
+      drawVerify(v, res);
+      if (res.good) { S.cadet = { idn: res.idn, name: res.name }; $("st1").disabled = true; $("st4").disabled = false; }
       else { S.cadet = null; $("st4").disabled = true; }
     } catch (e) { v.className = "verify badv"; v.textContent = e.message; }
   }
@@ -318,7 +396,7 @@
     if (!rt) throw { message: "Enter the run time as m:ss, for example 2:35." };
     if (!DEMO.gate_station) throw { message: "The demo gate only works on the laptop running the server. The real gate hardware posts these reads itself." };
     const ms = (parseInt(rt[1], 10) * 60 + parseInt(rt[2], 10)) * 1000;
-    if (!S.eventId) { S.iSess = sid("IOCT"); S.ref = S.ref || uuid(); const ev = await api("POST", `/v0/sessions/${sid("IOCT")}/ioct/pair`, { edipi: S.cadet.edipi, tag_uid: tag, client_ref: S.ref }); S.eventId = ev.event_id; }
+    if (!S.eventId) { S.iSess = sid("IOCT"); S.ref = S.ref || uuid(); const ev = await api("POST", `/v0/sessions/${sid("IOCT")}/ioct/pair`, { ...S.cadet.idn, tag_uid: tag, client_ref: S.ref }); S.eventId = ev.event_id; }
     const base = Date.now() + 1000;           // the Vault only counts reads made after the pairing
     await api("POST", `/v0/sessions/${S.iSess}/gate-reads`, { tag_uid: tag, gate: "START", read_at_ms: base, gate_device: "START", client_ref: uuid() }, DEMO.gate_station);
     await api("POST", `/v0/sessions/${S.iSess}/gate-reads`, { tag_uid: tag, gate: "END", read_at_ms: base + ms, gate_device: "END", client_ref: uuid() }, DEMO.gate_station);
@@ -340,7 +418,11 @@
   const B = { n: 1, cadets: [], pending: null, event: "MDL", mode: "event", sel: 0, cells: {}, tabs: {} };
   let batchScanner = null;
 
+  function setStep(n) {
+    [...$("b-steps").children].forEach((li, i) => { li.className = i + 1 < n ? "done" : i + 1 === n ? "on" : ""; });
+  }
   function resetBatch() {
+    setStep(1);
     B.n = 1; B.cadets = []; B.pending = null; B.event = "MDL"; B.mode = "event"; B.sel = 0; B.cells = {}; B.tabs = {};
     $("b-setup").hidden = false; $("b-grade").hidden = true; $("b-scanzone").hidden = true; $("b-verify").hidden = true; $("b-addbox").hidden = true;
     $("b-begin").disabled = true; $("b-start").hidden = false; $("b-count").disabled = false;
@@ -364,28 +446,18 @@
   $("b-start").addEventListener("click", () => {
     const n = parseInt($("b-count").value, 10);
     if (!(n >= 1 && n <= 40)) { banner("b-setupOut", "bad", "Enter a number from 1 to 40", []); return; }
-    B.n = n; $("b-count").disabled = true; $("b-start").hidden = true; $("b-scanzone").hidden = false;
-    if (!batchScanner) batchScanner = makeScanner($("scan-batch"), "Scan a cadet's CAC", onBatchScan);
+    B.n = n; $("b-count").disabled = true; $("b-start").hidden = true; $("b-scanzone").hidden = false; setStep(2);
+    if (!batchScanner) batchScanner = makeScanner($("scan-batch"), "Scan a cadet's CAC", onBatchScan, { manual: true });
     drawSlots();
   });
 
   async function onBatchScan(p) {
-    const cardName = p.lastName ? `${p.lastName}, ${p.firstName}${p.middleInitial ? " " + p.middleInitial + "." : ""}` : "";
-    const last4 = CacParse.maskEdipi(p.edipi).slice(-4), edipi = p.edipi;
     const v = $("b-verify"); v.hidden = false; v.className = "verify"; v.textContent = "Checking the database…"; $("b-addbox").hidden = true;
     try {
-      const r = await api("POST", "/v0/identity/lookup", { edipi });
-      v.textContent = "";
-      v.append(h("dl", {}, h("dt", { text: "Name on the card" }), h("dd", { text: cardName || "(back of card has no name)" }),
-        h("dt", { text: "Name in database" }), h("dd", { text: r.found ? r.name : "not found" }), h("dt", { text: "Card ID" }), h("dd", { text: "ending " + last4 })));
-      let verdict, good = false;
-      if (!r.found) verdict = "This card is not registered. Register the cadet first.";
-      else if (r.kind !== "cadet") verdict = `This card belongs to a ${roleLabel(r.role)}, not a cadet.`;
-      else if (cardName && norm(cardName.replace(/ \w\.$/, "")) !== norm(r.name)) verdict = "Card name and database name do not match. Do not record.";
-      else { good = true; verdict = cardName ? "Verified: card and database agree." : "Registered cadet (the back of the card has no name)."; }
-      v.classList.add(good ? "good" : "badv"); v.append(h("div", { class: "verdict", text: verdict }));
-      if (good) {
-        B.pending = { edipi, name: r.name };
+      const res = await checkCadet(p);
+      drawVerify(v, res);
+      if (res.good) {
+        B.pending = { idn: res.idn, name: res.name };
         document.querySelectorAll("input[name=bsex]").forEach((x) => (x.checked = false)); $("b-age").value = "";
         $("b-addbox").hidden = false; $("scan-batch").hidden = true;
       }
@@ -399,7 +471,7 @@
     const btn = $("b-add"); btn.disabled = true;
     try {
       const ref = uuid();
-      const ev = await api("POST", `/v0/sessions/${sid("AFT")}/events`, { edipi: B.pending.edipi, client_ref: ref });
+      const ev = await api("POST", `/v0/sessions/${sid("AFT")}/events`, { ...B.pending.idn, client_ref: ref });
       B.cadets.push({ name: B.pending.name, eventId: ev.event_id, sex: sexEl.value, age, col: S.standards.column_for_sex[sexEl.value], values: {}, points: {}, submitted: false, result: null });
       B.pending = null;                                        // the ID is not kept once the scorecard is open
       $("b-addbox").hidden = true; $("b-verify").hidden = true;
@@ -442,7 +514,7 @@
   }
   $("b-begin").addEventListener("click", () => {
     if (!B.cadets.length) return;
-    batchScanner.stop(); $("b-setup").hidden = true; $("b-grade").hidden = false; B.event = "MDL"; B.sel = 0; renderGrade();
+    batchScanner.stop(); setStep(3); $("b-setup").hidden = true; $("b-grade").hidden = false; B.event = "MDL"; B.sel = 0; renderGrade();
   });
 
   function doneCount(ev) { return B.cadets.filter((c) => c.points[ev] != null).length; }
@@ -515,7 +587,8 @@
     banner("b-out", sub === B.cadets.length ? "ok" : "info", `${sub} of ${B.cadets.length} submitted`, sub === B.cadets.length ? ["Scores are locked and saved."] : ["Finish the missing events and submit again."]);
     renderGrade();
     btn.disabled = false;
-    if (sub === B.cadets.length) { btn.hidden = true; $("b-new").hidden = false; }
+    if (sub === B.cadets.length) { btn.hidden = true; $("b-new").hidden = false; setStep(5); }
+    else setStep(4);
   });
   $("b-new").addEventListener("click", () => { resetBatch(); });
 
@@ -663,7 +736,7 @@
     try {
       await loadStandards();
       const r = await api("GET", "/v0/results" + (testType ? "?test_type=" + testType : ""));
-      banner(outId, "ok", `${r.count} score${r.count === 1 ? "" : "s"}`, [r.scope === "all" ? "You can see everyone's scores. Tap a name to open a score." : "You can see only your own scores. Tap one to open it."]);
+      banner(outId, "ok", `${r.count} score${r.count === 1 ? "" : "s"}`, [r.scope === "all" ? "You can see everyone's scores. Click a name to open a score." : "You can see only your own scores. Tap one to open it."]);
       showResults($(tableId), r.results, { col, showName, latest: !showName, reload: () => loadResults(outId, tableId, col, showName, testType) });
     } catch (e) { banner(outId, "bad", "Could not load", [e.message]); }
   }
@@ -682,7 +755,7 @@
     banner("dirOut", "info", "Loading…", []);
     try {
       const r = await api("GET", "/v0/cadets"); D.cadets = r.cadets; banner("dirOut");
-      if (!dirScanner) dirScanner = makeScanner($("scan-dir"), "Scan a cadet's CAC", onDirScan);
+      if (!dirScanner) dirScanner = makeScanner($("scan-dir"), "Scan a cadet's CAC", onDirScan, { manual: true });
       drawDirectory();
     } catch (e) { $("dirBody").hidden = true; banner("dirOut", "bad", e.status === 403 ? "OIC only" : "Could not load", [e.message]); }
   }
@@ -706,10 +779,10 @@
   async function onDirScan(p) {
     banner("dirOut", "info", "Looking up…", []);
     try {
-      const r = await api("POST", "/v0/identity/lookup", { edipi: p.edipi });
+      const r = await api("POST", "/v0/identity/lookup", idnOf(p));
       const hit = r.found && r.kind === "cadet" ? D.cadets.find((c) => c.name === r.name) : null;
       if (hit) { banner("dirOut"); openProfile(hit.cadet_id); }
-      else banner("dirOut", "bad", r.found ? "That card belongs to staff, not a cadet" : "That card is not registered", []);
+      else banner("dirOut", "bad", r.found ? "That is a staff member, not a cadet" : "No cadet record yet. A cadet is added the first time they are graded.", []);
     } catch (e) { banner("dirOut", "bad", "Lookup failed", [e.message]); }
   }
 

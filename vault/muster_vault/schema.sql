@@ -36,7 +36,9 @@ CREATE TABLE IF NOT EXISTS cadet (
     company_id   INTEGER REFERENCES company(id),
     class_year   INTEGER,
     active       INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
-    created_at   TEXT NOT NULL
+    created_at   TEXT NOT NULL,
+    match_hash   TEXT                     -- HMAC(name + last four of the ID). Lets a grader find a
+                                          -- cadet without a card. Never the last four itself.
 );
 
 -- Staff who operate MUSTER. A compiler/gate station is also an app_user so

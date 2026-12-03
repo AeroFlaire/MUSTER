@@ -198,6 +198,8 @@ Writes the results to `docs/evidence/gatekeeper-tests-1-2-results.md` (Test 1: f
 
 ## The app (CAC version, `edge/app`)
 
+To run it as an always-on website (no laptop, no startup), see `docs/deploy/render.md`.
+
 `start_app.ps1` runs the Gatekeeper and serves the pages from the same address, so the camera works (localhost counts as secure) and no CORS is needed.
 
 ```powershell

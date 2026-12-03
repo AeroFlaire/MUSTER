@@ -85,7 +85,7 @@ Role sets, copied from the Vault: GRADER = grader, oic. STATION = compiler_stati
 | GET /v0/cadets/{cadet_id} | oic, admin | read only: one cadet's full record (details, every score, attendance). Writes one `CADET_RECORD_VIEWED` audit entry |
 | GET /v0/me | any signed-in person | read only: a cadet's own record, or a staff member's name and role |
 | POST /v0/auth/cac-signin | none (this is how you get a token) | app_user or cadet lookup by hashed ID, audit entry |
-| POST /v0/identity/lookup | grader, oic | read only: the name the database holds for a scanned card |
+| POST /v0/identity/lookup | grader, oic | read only: the name the database holds for a scanned card or a typed name and last 4 |
 | POST /v0/admin/register | admin | identity.add_user or identity.add_cadet (one audit entry) |
 | GET /v0/admin/people | admin | read only: names and roles, no hashes |
 | GET /v0/audit/verify | oic, admin | audit.verify |
@@ -740,7 +740,9 @@ The response carries a session token that expires (4 hours). Use it as `Authoriz
 }
 ```
 
-Look up a card: POST /v0/identity/lookup, role grader or oic, body `edipi`. A grader scans a cadet's card and the screen shows the name the database holds, to compare with the card. `found` is false and `kind` is `unknown` for a card nobody registered.
+Cadets are not registered ahead of time. A grader identifies a cadet one of three ways, never more than one per request: `edipi` (a scanned card, optionally with `card_name` {first_name, last_name} so a new cadet can be added), `manual` {first_name, last_name, last4} (No CAC: name plus the last 4 digits of the DoD ID), or `cadet_id`. `POST /v0/sessions/<id>/events` and `POST /v0/sessions/<id>/ioct/pair` accept all three. A cadet who is not in the database yet is added when their first event or IOCT pairing is created (audit entry `CADET_ENROLLED`, with method `cac` or `manual`). Only a grader, the OIC or an admin can cause this; a cadet token gets 403. The last 4 is never stored: the Vault keeps an HMAC of name and last 4 (`match_hash`) so the same details find the same cadet. Staff must still be registered, and `manual` is refused for sign in and register.
+
+Look up a card: POST /v0/identity/lookup, role grader or oic, body `edipi` (with optional `card_name`) or `manual`. It writes nothing. If nobody matches, `found` is false and `new_name` ("Last, First") is returned when a name was supplied. A cadet registered before this change has no last 4 on file, so a typed name that matches exactly one of them returns `via: "name_only"` and the last 4 is recorded the first time they are graded. A grader scans a cadet's card and the screen shows the name the database holds, to compare with the card. `found` is false and `kind` is `unknown` for a card nobody registered.
 
 ```json
 {

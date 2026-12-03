@@ -1,0 +1,24 @@
+# Render "Blueprint": creates the always-on MUSTER website. See docs/deploy/render.md.
+services:
+  - type: web
+    name: muster
+    runtime: docker
+    plan: starter            # always on, with a persistent disk (about $7/month; the free plan sleeps and loses data)
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /app/
+    autoDeploy: true
+    disk:
+      name: muster-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: MUSTER_DB
+        value: /data/muster_app.db
+      - key: MUSTER_SYNTHETIC
+        value: "0"
+      - key: MUSTER_EDIPI_KEY
+        generateValue: true
+      - key: MUSTER_ADMIN_TOKEN
+        generateValue: true
+      - key: MUSTER_DB_KEY     # you paste this one (64 hex characters); see docs/deploy/render.md
+        sync: false

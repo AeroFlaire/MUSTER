@@ -129,9 +129,19 @@ def encrypt_plaintext_db(plain_path: str, encrypted_path: str, key: str | None =
         conn.close()
 
 
+def _ensure_columns(conn: sqlite.Connection) -> None:
+    """Databases made before a column existed get it added here (CREATE IF NOT EXISTS never
+    changes an old table). Safe to run on every start."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(cadet)").fetchall()}
+    if "match_hash" not in cols:
+        conn.execute("ALTER TABLE cadet ADD COLUMN match_hash TEXT")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_cadet_match_hash ON cadet(match_hash)")
+
+
 def init_schema(conn: sqlite.Connection) -> None:
     sql = resources.files("muster_vault").joinpath("schema.sql").read_text("utf-8")
     conn.executescript(sql)
+    _ensure_columns(conn)
     conn.execute(
         "INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (?, ?)",
         (SCHEMA_VERSION, clock.now_iso()),

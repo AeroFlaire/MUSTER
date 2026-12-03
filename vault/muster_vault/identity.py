@@ -46,6 +46,32 @@ def hash_edipi(edipi: str, key: bytes) -> str:
     return hmac.new(key, edipi.encode("ascii"), hashlib.sha256).hexdigest()
 
 
+def _name_part(s: str) -> str:
+    return " ".join((s or "").upper().replace(",", " ").split())
+
+
+def hash_match(first_name: str, last_name: str, last4: str, key: bytes) -> str:
+    """Keyed hash of a cadet's name and the last four digits of the DoD ID. A grader with no
+    working CAC types those three things; this is how the cadet is found again. The last four
+    digits are never stored."""
+    last4 = (last4 or "").strip()
+    if not re.fullmatch(r"\d{4}", last4):
+        raise ValueError("the last four of the DoD ID must be exactly 4 digits")
+    first, last = _name_part(first_name), _name_part(last_name)
+    if not first or not last:
+        raise ValueError("first and last name are required")
+    msg = f"NAME4|{last}|{first}|{last4}".encode("utf-8")
+    return hmac.new(key, msg, hashlib.sha256).hexdigest()
+
+
+def hash_manual(first_name: str, last_name: str, last4: str, key: bytes) -> str:
+    """The stand-in identity for a cadet who was added without a card. Same keyed hash, a
+    different label, so it can never equal a real card's hash."""
+    hash_match(first_name, last_name, last4, key)          # validates
+    msg = f"MANUAL|{_name_part(last_name)}|{_name_part(first_name)}|{last4.strip()}".encode("utf-8")
+    return hmac.new(key, msg, hashlib.sha256).hexdigest()
+
+
 def _check_hash(h: str) -> str:
     if not _HASH_RE.match(h or ""):
         raise ValueError("expected a 64-character lowercase hex EDIPI hash, not a raw ID")
@@ -141,6 +167,47 @@ def add_cadet(conn: sqlite3.Connection, actor_id: int, edipi_hash: str, last_nam
                      data={"last_name": last_name, "first_name": first_name,
                            "company_id": company_id, "class_year": class_year})
         return cur.lastrowid
+
+
+ENROLL_ROLES = {"admin", "oic", "grader"}
+
+
+def enroll_cadet(conn: sqlite3.Connection, actor_id: int, edipi_hash: str, last_name: str,
+                 first_name: str, match_hash: str, method: str) -> int:
+    """A grader or the OIC adds a cadet at the moment they are first graded (no separate sign-up
+    step). `method` says how the person was identified: 'cac' (card scanned) or 'manual' (name and
+    last four typed). The audit entry records both who did it and how."""
+    if method not in ("cac", "manual"):
+        raise ValueError("method must be 'cac' or 'manual'")
+    with transaction(conn):
+        require_role(conn, actor_id, ENROLL_ROLES)
+        cur = conn.execute(
+            "INSERT INTO cadet(edipi_hash, last_name, first_name, created_at, match_hash) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (_check_hash(edipi_hash), last_name, first_name, clock.now_iso(),
+             _check_hash(match_hash)),
+        )
+        audit.append(conn, function="CORE", action="CADET_ENROLLED", actor_id=actor_id,
+                     entity_type="cadet", entity_id=cur.lastrowid,
+                     data={"last_name": last_name, "first_name": first_name, "method": method})
+        return cur.lastrowid
+
+
+def cadet_by_match_hash(conn: sqlite3.Connection, match_hash: str):
+    return one(conn, "SELECT * FROM cadet WHERE match_hash = ? AND active = 1",
+               (_check_hash(match_hash),))
+
+
+def set_match_hash(conn: sqlite3.Connection, actor_id: int, cadet_id: int,
+                   match_hash: str) -> None:
+    """Fill in the name+last-four hash for a cadet registered before it existed (only when empty)."""
+    with transaction(conn):
+        require_role(conn, actor_id, ENROLL_ROLES)
+        cur = conn.execute("UPDATE cadet SET match_hash = ? WHERE id = ? AND match_hash IS NULL",
+                           (_check_hash(match_hash), cadet_id))
+        if cur.rowcount:
+            audit.append(conn, function="CORE", action="CADET_MATCH_SET", actor_id=actor_id,
+                         entity_type="cadet", entity_id=cadet_id, data={})
 
 
 def cadet_by_hash(conn: sqlite3.Connection, edipi_hash: str) -> sqlite3.Row:
