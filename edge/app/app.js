@@ -151,13 +151,16 @@
     const status = h("div", { class: "status", role: "status" });
     const startBtn = h("button", { class: "btn", type: "button", text: label || "Start camera" });
     const stopBtn = h("button", { class: "btn ghost", type: "button", text: "Stop camera", hidden: "" });
+    // Flashlight: shown only when the phone lets the browser turn it on (Android Chrome does;
+    // iPhone browsers do not, so there the scanner says to find more light instead).
+    const lightBtn = h("button", { class: "btn ghost light", type: "button", text: "Turn on light", hidden: "", "aria-pressed": "false" });
     const paste = h("input", { type: "password", autocomplete: "off", placeholder: "Click here, then scan the card with a USB scanner (or paste a barcode)", "aria-label": "Barcode from a USB scanner or pasted" });
     const pasteBtn = h("button", { class: "btn ghost", type: "button", text: "Use this barcode" });
     const det = h("details", { class: "usb" }, h("summary", { text: "Have a USB barcode scanner? Scan here" }), h("div", { class: "paste" }, paste, pasteBtn));
     if (window.matchMedia && matchMedia("(pointer:fine)").matches) det.open = true;   // computers: ready for a USB scanner
     host.textContent = "";
     host.classList.add("scanner");
-    host.append(h("div", { class: "row" }, startBtn, stopBtn), vf, status);
+    host.append(h("div", { class: "row" }, startBtn, stopBtn, lightBtn), vf, status);
     host.append(h("div", { class: "or", text: "Camera not reading the card? Use one of these instead." }));
     if (opts && opts.manual) host.append(manualForm(onScan));
     host.append(det);
@@ -165,12 +168,56 @@
     const canvas = document.createElement("canvas");
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     let stream = null, timer = null, busy = false, attempts = 0;
+    let lightOn = false, canLight = false, dark = false, darkSaid = false;
 
     function say(t, bad) { status.textContent = t; status.classList.toggle("bad", !!bad); }
     function stop() {
       clearInterval(timer); timer = null;
-      if (stream) stream.getTracks().forEach((t) => t.stop());
+      if (stream) stream.getTracks().forEach((t) => t.stop());     // stopping the camera also turns the light off
       stream = null; video.srcObject = null; vf.hidden = true; stopBtn.hidden = true; startBtn.hidden = false;
+      lightOn = false; canLight = false; dark = false; darkSaid = false; showLight();
+    }
+    function showLight() {
+      lightBtn.hidden = !canLight;
+      lightBtn.textContent = lightOn ? "Turn off light" : "Turn on light";
+      lightBtn.setAttribute("aria-pressed", String(lightOn));
+      lightBtn.classList.toggle("on", lightOn);
+    }
+    // Some phones only report the light a moment after the camera opens, so this is checked twice.
+    function checkLight() {
+      const track = stream && stream.getVideoTracks()[0];
+      const caps = track && track.getCapabilities ? track.getCapabilities() : {};
+      canLight = !!caps.torch; showLight();
+    }
+    async function setLight(on) {
+      const track = stream && stream.getVideoTracks()[0];
+      if (!track || !canLight) return false;
+      try {
+        await track.applyConstraints({ advanced: [{ torch: on }] });
+        const st = track.getSettings ? track.getSettings() : {};
+        lightOn = "torch" in st ? !!st.torch : on;
+      } catch (_) { lightOn = false; say("This phone would not turn the light on. Move to a brighter spot.", true); }
+      showLight();
+      if (lightOn) { darkSaid = false; say("Light on. Hold the front of the card in the box…"); }
+      return lightOn;
+    }
+    // Low light: the average brightness of the box the reader looks at, from the frame it already has.
+    // Below about a quarter of full brightness, barcodes stop reading reliably.
+    function brightness(img) {
+      const d = img.data; let sum = 0, n = 0;
+      for (let i = 0; i < d.length; i += 64) { sum += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]; n += 1; }
+      return n ? sum / n : 255;
+    }
+    function lowLight(level) {
+      const wasDark = dark;
+      dark = level < (dark ? 70 : 60);               // a little slack so the message does not flicker
+      if (dark && !lightOn && !darkSaid) {
+        darkSaid = true;
+        say(canLight ? "It is too dark to read the barcode. Tap \"Turn on light\"."
+                     : "It is too dark to read the barcode. Move to a brighter spot, or have someone shine a light on the card (this browser cannot turn on the phone's light).", true);
+      } else if (wasDark && !dark && darkSaid) {
+        darkSaid = false; say("Hold the front of the card in the box…");
+      }
     }
     function decoded(raw) {
       let parsed = null, why = "";
@@ -208,6 +255,7 @@
         ctx.translate(canvas.width / 2, canvas.height / 2); ctx.rotate(rad);
         ctx.drawImage(video, sx, sy, sw, sh, -w / 2, -hh / 2, w, hh); ctx.restore();
         const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        if (plan.deg === 0 && !plan.full) lowLight(brightness(img));   // check the guide box, unrotated
         attempts += 1;
         const res = await ZXingWASM.readBarcodes(img, READER_OPTIONS);
         const hit = res.find((r) => r.isValid);
@@ -235,11 +283,13 @@
       try { await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }); } catch (_) {}
       video.srcObject = stream; await video.play().catch(() => {});
       vf.hidden = false; vf.classList.remove("hit"); stopBtn.hidden = false; startBtn.hidden = true; attempts = 0;
+      checkLight(); setTimeout(() => { if (stream) checkLight(); }, 600);
       say("Hold the front of the card in the box…");
       timer = setInterval(tick, 120);
     }
     startBtn.addEventListener("click", start);
     stopBtn.addEventListener("click", () => { stop(); say(""); });
+    lightBtn.addEventListener("click", () => setLight(!lightOn));
     paste.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); pasteBtn.click(); } });   // USB scanners end with Enter
     pasteBtn.addEventListener("click", () => { const v = paste.value; paste.value = ""; if (v.trim()) decoded(v.trim()); });
     const api_ = { stop, say };
