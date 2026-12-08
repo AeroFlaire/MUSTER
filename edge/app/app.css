@@ -78,6 +78,7 @@ th { font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(-
 .scanner .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
 .scanner .status { min-height:1.4em; color:var(--mute); font-size:14px; margin:6px 0; }
 .scanner .status.bad { color:var(--bad); }
+.scanner .light.on { background:#ffd54a; color:#1a1400; border-color:#ffd54a; }
 .scanner details { margin-top:6px; } .scanner summary { cursor:pointer; color:var(--mute); font-size:13px; }
 .scanner .paste { display:flex; gap:8px; margin-top:8px; } .scanner .paste input { margin:0; }
 .hood { max-width:980px; margin:0 auto 30px; padding:0 18px; color:#b9c8de; font-size:13px; }
